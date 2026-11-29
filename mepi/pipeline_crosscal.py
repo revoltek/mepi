@@ -1,8 +1,8 @@
-import os, sys
+import os, sys, shutil
 import casatasks as casa
 from casatools import msmetadata
 import numpy as np
-from mepi import lib_mepi, lib_ms, lib_log, lib_runcode, lib_cfg, lib_walker, lib_sol
+from mepi import lib_mepi, lib_ms, lib_log, lib_runcode, lib_cfg, lib_walker, lib_sol, lib_polcal
 
 log = lib_log.log
 cfg = lib_cfg.cfg
@@ -20,12 +20,21 @@ def run():
     # solution tables
     tab = lib_sol.tab
 
-    PhaseCal = ','.join(ms_full.find_phase_calibrator())
-    PolCal = ','.join(ms_full.find_pol_calibrator())
-    BandPassCal = ','.join(ms_full.find_bandpass_calibrator())
-    if PhaseCal is None or PolCal is None or BandPassCal is None:
-        log.error("Could not find all calibrators in the MS.")
+    # The MS can contain several phase calibrators (e.g. one per target pair in survey blocks).
+    # Keep both the list and the CASA comma-separated selection string.
+    PhaseCal_list = ms_full.find_phase_calibrator()
+    PolCal_list = ms_full.find_pol_calibrator()
+    BandPassCal_list = ms_full.find_bandpass_calibrator()
+    if not PhaseCal_list or not PolCal_list or not BandPassCal_list:
+        log.error(f"Could not find all calibrators in the MS (phase: {PhaseCal_list}, pol: {PolCal_list}, bandpass: {BandPassCal_list}).")
         sys.exit(1)
+    if len(PolCal_list) > 1:
+        log.warning(f"More than one polarisation calibrator found {PolCal_list}: using only {PolCal_list[0]}")
+        PolCal_list = PolCal_list[:1]
+    PhaseCal = ','.join(PhaseCal_list)
+    PolCal = ','.join(PolCal_list)
+    BandPassCal = ','.join(BandPassCal_list)
+    log.info(f"Phase calibrators ({len(PhaseCal_list)}): {PhaseCal}")
 
     ###########################
     # Split the calibrators
@@ -51,9 +60,28 @@ def run():
     # field ids for imaging
     msmd = msmetadata()
     msmd.open(ms_cal_file)
-    PhaseCal_id = msmd.fieldsforname(PhaseCal)[0]
+    PhaseCal_ids = {pc: msmd.fieldsforname(pc)[0] for pc in PhaseCal_list}
     PolCal_id = msmd.fieldsforname(PolCal)[0]
     msmd.close()
+    def solve_secondaries(pre, parang):
+        """Solve Ksec, Gpsec and Tsec one phase calibrator at a time, appending to the same
+        tables. The solutions of each table are applied to its own field only (gainfield) when solving the
+        next one. 'pre' are the primary/polarisation tables applied first (no gainfield selection)."""
+        for tabname in ('Ksec', 'Gpsec', 'Tsec'):
+            if os.path.exists(tab[tabname]):
+                shutil.rmtree(tab[tabname])
+        for i, pc in enumerate(PhaseCal_list):
+            app = i > 0
+            gf_pre = [''] * len(pre)
+            casa.gaincal(vis=ms_cal_file, caltable=tab['Ksec'], field=pc, gaintype='K', refant=ref_ant, append=app,
+                         gaintable=pre, gainfield=gf_pre, interp=['linear,linearflag'] * len(pre))
+            casa.gaincal(vis=ms_cal_file, caltable=tab['Gpsec'], field=pc, gaintype='G', calmode='p', refant=ref_ant, append=app,
+                         gaintable=pre + [tab['Ksec']], gainfield=gf_pre + [pc], interp=['linear,linearflag'] * (len(pre) + 1))
+            casa.gaincal(vis=ms_cal_file, caltable=tab['Tsec'], field=pc, gaintype='T', calmode='a', solnorm=True, refant=ref_ant,
+                         parang=parang, append=app, # scalar as it can be polarised
+                         gaintable=pre + [tab['Ksec'], tab['Gpsec']], gainfield=gf_pre + [pc, pc],
+                         interp=['linear,linearflag'] * (len(pre) + 2))
+
     # imaging parameters scaled from S1 band
     pixelscale = round(0.7 * (2.4/(ms_cal.freq_center*1e-9)), 1) # arcsec
     log.debug(f"Using pixel scale of {pixelscale} arcsec for imaging")
@@ -103,27 +131,28 @@ def run():
                     reffreq,fluxdensity,spix0,spix1,spix2 = lib_mepi.convert_flux_model(np.linspace(0.9,2,200)*1e9,a,b,c,d)
                     casa.setjy(vis = ms_cal_file, field = cal, usescratch = True, standard = 'manual', \
                         spix = [spix0, spix1, spix2, 0], fluxdensity = fluxdensity, reffreq = '%f Hz'%(reffreq))
-            elif cal == 'J1331+3030':
-                if ms_cal.band == "UHF":
-                    I = 19.27475
-                    alpha = [-0.42727, -0.14583]
-                    reffreq = '0.816GHz'
-                    polfrac = 0.06398396324
-                    polangle = 0.41598756411
-                    rm = 0.12
-                else:
-                    I= 14.7172
-                    alpha= [-0.4507, -0.1798, 0.0357]
-                    reffreq= '1.47GHz'
-                    polfrac= 0.098
-                    polangle = 0.575959
-                    rm=0.
-                casa.setjy(vis=ms_cal_file, field=cal, usescratch = True, standard = 'manual', \
-                        fluxdensity=[I,0,0,0], spix=alpha, reffreq=reffreq, polindex=polfrac, polangle=polangle, rotmeas=rm)
-                # TODO: add iono corruption to the model
+            elif cal in lib_polcal.ALIASES:
+                # 3C286 / 3C138: EVPA from Perley et al. 2026 (arXiv:2603.09001), fractional polarisation from their
+                # Figs. 12-13, Stokes I from Perley & Butler 2017; converted to the CASA expansions over the MS band
+                # (see lib_polcal). cfg 'polcal_iono_rm' [rad/m2] = ionospheric RM during the polcal scan, added to the
+                # model so that the X-Y phase (Xf) does not absorb it.
+                rm_iono = float(cfg.get('polcal_iono_rm', 0.0))
+                if rm_iono == 0.0:
+                    log.warning(f"{cal}: no ionospheric RM in the model (polcal_iono_rm = 0); Xf will absorb the ionospheric Faraday rotation of the polcal scan")
+                with lib_ms.open_table(ms_cal_file + '::SPECTRAL_WINDOW') as t:
+                    chan_freqs = t.getcol('CHAN_FREQ').ravel()
+                m = lib_polcal.casa_model(cal, chan_freqs, iono_rm=rm_iono)
+                log.info(f"-- setting model for polarisation calibrator {cal} ({m['source']}) over {m['nu_range_GHz'][0]:.3f}-{m['nu_range_GHz'][1]:.3f} GHz: "
+                         f"I0={m['fluxdensity'][0]:.3f} Jy at {m['reffreq']}, fit residuals EVPA {m['res_evpa_deg']:.2f} deg, "
+                         f"pol. fraction {m['res_pfrac_pct']:.2f} %, I {m['res_I_pct']:.2f} %, iono RM {rm_iono} rad/m2")
+                if m['res_evpa_deg'] > 0.5:
+                    log.warning(f"{cal}: EVPA model fit residual {m['res_evpa_deg']:.2f} deg is large")
+                casa.setjy(vis=ms_cal_file, field=cal, usescratch=True, standard='manual',
+                           fluxdensity=m['fluxdensity'], spix=m['spix'], reffreq=m['reffreq'],
+                           polindex=m['polindex'], polangle=m['polangle'], rotmeas=m['rotmeas'])
             else:
-                print("Unknown calibrator ", cal)
-                sys.exit()
+                log.error(f"Unknown calibrator {cal}")
+                sys.exit(1)
 
     ################################################################
     ### Bandpass calibration
@@ -233,27 +262,24 @@ def run():
 
         for cc in range(3):
             log.info(f'Calibration cycle {cc+1}')
-            casa.gaincal(vis=ms_cal_file, caltable=tab['Ksec'], field=PhaseCal, gaintype='K', \
-                        gaintable=[tab['B'], tab['Df'], tab['Ga']], interp=['linear,linearflag', 'linear,linearflag'], refant=ref_ant)
+            # Solve each phase calibrator separately (append=True). This matters for Tsec:
+            # solnorm=True normalises over all solutions in a call, so a joint solve over several
+            # secondaries with imperfect models would transfer flux-scale errors between them.
+            solve_secondaries(pre=[tab['B'], tab['Df'], tab['Ga']], parang=False)
             lib_runcode.run_ragavi.run(f'--table {tab["Ksec"]} --plotname {cfg['path_plots']}/cal_Sec-K-cc{cc}.png')
-            # plotms(vis=tab['Ksec'], coloraxis='antenna1', xaxis='time', yaxis='delay', xconnector='line')
-            casa.gaincal(vis=ms_cal_file, caltable=tab['Gpsec'], field=PhaseCal, gaintype='G', calmode='p', \
-                        gaintable=[tab['B'], tab['Df'], tab['Ga'], tab['Ksec']], interp=['linear,linearflag', 'linear,linearflag'], refant=ref_ant)
             lib_runcode.run_ragavi.run(f'--table {tab["Gpsec"]} --yaxis phase --plotname {cfg['path_plots']}/cal_Sec-Gp-cc{cc}.png')
-            # plotms(vis=tab['Gpsec'], coloraxis='antenna1', xaxis='time', yaxis='phase', xconnector='line')
-            casa.gaincal(vis=ms_cal_file, caltable=tab['Tsec'], field=PhaseCal, gaintype='T', calmode='a', solnorm=True, \
-                        gaintable=[tab['B'], tab['Df'], tab['Ga'], tab['Ksec'], tab['Gpsec']], interp=['linear,linearflag', 'linear,linearflag'], refant=ref_ant) # scalar as it can be polarised
             lib_runcode.run_ragavi.run(f'--table {tab["Tsec"]} --yaxis amplitude --plotname {cfg['path_plots']}/cal_Sec-Ta-cc{cc}.png')
-            # plotms(vis=tab['Tsec'], coloraxis='antenna1', xaxis='time', yaxis='amp', xconnector='line')
 
             if cc == 0:
-                # image the secondary and selfcal to improve the local model
+                # image each secondary and selfcal to improve its local model
                 casa.applycal(vis=ms_cal_file, field=PhaseCal, parang=True, flagbackup=False, interp=['linear,linearflag','linear,linearflag'], \
                             gaintable=[tab['B'], tab['Df'], tab['Ga'], tab['Ksec'], tab['Gpsec'], tab['Tsec']])
-                lib_runcode.run_wsclean.run(f'-name {cfg['path_imgs']}/{PhaseCal}-selfcal -reorder -parallel-deconvolution 1024 -parallel-gridding 64 \
+                for pc, pc_id in PhaseCal_ids.items():
+                    log.info(f'Imaging secondary {pc} (field id {pc_id}) to update its model')
+                    lib_runcode.run_wsclean.run(f'-name {cfg['path_imgs']}/{pc}-selfcal -reorder -parallel-deconvolution 1024 -parallel-gridding 64 \
                         -update-model-required -weight briggs -0.2 -size 8000 8000 \
                         -scale {pixelscale}arcsec -channels-out 12 -pol I -data-column CORRECTED_DATA -niter 1000000 -mgain 0.8 -join-channels \
-                        -fit-spectral-pol 3 -deconvolution-channels 3 -auto-mask 5 -auto-threshold 3 -field {PhaseCal_id} {ms_cal_file}')
+                        -fit-spectral-pol 3 -deconvolution-channels 3 -auto-mask 5 -auto-threshold 3 -field {pc_id} {ms_cal_file}')
 
             if cc == 1:
                 # flagging on residuals
@@ -319,13 +345,9 @@ def run():
     # If the secondary is polarised we should re-do its calibration including Xf
     with w.if_todo("secondary_cal_2"):
         log.info('Re-doing secondary calibrator calibration including Xf...')
-        casa.gaincal(vis=ms_cal_file, caltable=tab['Ksec'], field=PhaseCal, gaintype='K', refant=ref_ant, interp=['linear,linearflag','linear,linearflag', 'linear,linearflag'], \
-                    gaintable=[tab['B'], tab['Df'], tab['Xf_ambcorr'], tab['Ga']])
+        # parang=True on T for polarised sources and Xf should also be applied, otherwise it absorbs part of the effect
+        # per-secondary solve, as in secondary_cal
+        solve_secondaries(pre=[tab['B'], tab['Df'], tab['Xf_ambcorr'], tab['Ga']], parang=True)
         lib_runcode.run_ragavi.run(f'--table {tab["Ksec"]} --plotname {cfg['path_plots']}/cal_Sec-K-FINAL.png')
-        casa.gaincal(vis=ms_cal_file, caltable=tab['Gpsec'], field=PhaseCal, gaintype='G', calmode='p', refant=ref_ant, interp=['linear,linearflag','linear,linearflag', 'linear,linearflag'], \
-                    gaintable=[tab['B'], tab['Df'], tab['Xf_ambcorr'], tab['Ksec'], tab['Ga']])
         lib_runcode.run_ragavi.run(f'--table {tab["Gpsec"]} --yaxis phase --plotname {cfg['path_plots']}/cal_Sec-Gp-FINAL.png')
-        # parang=True for polarised sources and Xf should also be applied, otherwise it absorbs part of the effect
-        casa.gaincal(vis=ms_cal_file, caltable=tab['Tsec'], field=PhaseCal, gaintype='T', calmode='a', solnorm=True, refant=ref_ant, parang=True, interp=['linear,linearflag','linear,linearflag', 'linear,linearflag'], \
-                    gaintable=[tab['B'], tab['Df'], tab['Xf_ambcorr'], tab['Ga'], tab['Ksec'], tab['Gpsec']])
-        lib_runcode.run_ragavi.run(f'--table {tab["Tsec"]} --yaxis amplitude --plotname {cfg['path_plots']}/cal_Sec-Ta-FINAL.png')    
+        lib_runcode.run_ragavi.run(f'--table {tab["Tsec"]} --yaxis amplitude --plotname {cfg['path_plots']}/cal_Sec-Ta-FINAL.png')

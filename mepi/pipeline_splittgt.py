@@ -40,8 +40,17 @@ def run():
     # First apply the calibration from crosscal to the target, flag, and split the target for self-calibration
     with w.if_todo("applycal"):
         log.info('Applying calibration to target...')
-        casa.applycal(vis=ms_tgt_file, parang=False, flagbackup=False, interp=['linear,linearflag', 'linear,linearflag', 'linear,linearflag'], \
-                    gaintable=[tab['B'], tab['Df'], tab['Xf_ambcorr'], tab['Ga'], tab['Ksec'], tab['Gpsec'], tab['Tsec']])
+        # Each target gets the secondary solutions of its own phase calibrator only
+        # (explicit gainfield, from the scan sequence of the full MS), so that 'linearflag' can never
+        # fall back on a solution of a different phase calibrator.
+        tgt2pc = ms_full.target_phasecal_map()
+        gaintable = [tab['B'], tab['Df'], tab['Xf_ambcorr'], tab['Ga'], tab['Ksec'], tab['Gpsec'], tab['Tsec']]
+        for target in ms_tgt.find_targets():
+            pc = tgt2pc[target]
+            log.info(f'Applycal to {target} with secondary solutions from {pc}')
+            casa.applycal(vis=ms_tgt_file, field=target, parang=False, flagbackup=False,
+                        interp=['linear,linearflag'] * len(gaintable),
+                        gaintable=gaintable, gainfield=['', '', '', '', pc, pc, pc])
         lib_mepi.print_flags(ms_tgt_file)
 
     with w.if_todo("flag"):

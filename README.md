@@ -24,6 +24,39 @@ The pipeline can be run with:
 
 with mepi.conf as the one in this repository.
 
+## Multiple phase calibrators
+
+A single MS can contain several phase calibrators, e.g. survey blocks where pairs of targets share a gain calibrator.
+- The secondaries are solved one at a time and appended to the same tables (`Ksec`, `Gpsec`, `Tsec`). `Tsec` uses `solnorm=True`, so a joint solve would normalise over all calibrators together and transfer flux-scale errors between them.
+- Each secondary is imaged separately to update its model.
+- In `splittgt`, every target receives the solutions of its own calibrator through an explicit `gainfield`. The calibrator is taken from the scan sequence: the phase-calibrator scans just before and after the target (`lib_ms.target_phasecal_map`).
+
+## Polarisation calibrator models (3C286, 3C138)
+
+The models are in `mepi/lib_polcal.py`. They are evaluated on the frequencies of the MS and converted at run time into the CASA `setjy` expansions, so they work in UHF, L and the S sub-bands.
+
+| Quantity | Source | Notes |
+|---|---|---|
+| EVPA | Perley et al. 2026, arXiv:2603.09001: 3C286 eqs. 9–10, 3C138 eqs. 11–12 | Ionosphere-corrected, referenced to Venus and Mars |
+| Fractional polarisation | Read from Figs. 12–13 of the same paper; Perley & Butler 2013 above 2 GHz | Uncertainty ~0.2–0.3% |
+| Stokes I | Perley & Butler 2017 | |
+
+**Change from the previous version.**
+- The old 3C286 model used 33° at L-band and a constant 23.8° (RM 0.12 rad/m²) at UHF.
+- 3C286 actually rotates from about 24° to 29° across L-band, and from about −5° to +26° across UHF, where it also depolarises to ~2% at the bottom of the band.
+- The old model biased the absolute angles by 4–9° at L-band and by up to 30° at UHF. It also put a spurious RM on every target, of about −1 rad/m² (L) and −2.5 rad/m² (UHF).
+
+**3C138** is variable (flares in 2002–2010 and 2025). Perley et al. find its polarisation below 4 GHz unchanged since 2010. Do not use it for the flux scale.
+
+**CASA conventions** (checked with `setjy`):
+- `spix` uses log10(ν/ν0);
+- `polindex` and `polangle` are polynomials in (ν−ν0)/ν0;
+- `rotmeas` is relative to `reffreq`.
+
+**Ionospheric rotation.** Set `polcal_iono_rm` (rad/m²) in the config to the ionospheric RM during the polcal scan, e.g. from spinifex or RMextract. It is added to the model as an absolute rotation RM·λ², so that `Xf` does not absorb it. The default of 0 logs a warning.
+
+The models reproduce the literature curves to within 0.2° (EVPA) and 0.1% (fraction).
+
 # RM
 
 ## Wsclean

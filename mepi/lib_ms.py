@@ -116,8 +116,58 @@ class MS:
         """Return a list of field names used as target (intent TARGET*)."""
         return self._find_fields_for_intent("TARGET*")
 
+    def target_phasecal_map(self):
+        """Return {target_name: phase_calibrator_name}.
+
+        For every TARGET scan, take the phase-calibrator scans immediately before and after it in time.
+        In G-T-T-G observing cycles both are the same field. If they differ, or one side is
+        missing, the calibrator closest on the sky among the candidates is used and a warning is logged.
+        A target observed in several scans must map to a single calibrator, otherwise an error is raised.
+        """
+        import numpy as np
+        msmd = msmetadata()
+        msmd.open(self.msfile)
+        try:
+            scans = sorted(msmd.scannumbers(), key=lambda s: np.min(msmd.timesforscan(s)))
+            info = []
+            for s in scans:
+                fname = msmd.fieldsforscan(s, asnames=True)[0]
+                intents = ','.join(msmd.intentsforscan(s))
+                info.append((s, fname, intents))
+            fid = {n: i for i, n in enumerate(msmd.fieldnames())}
+            def radec(name):
+                pc = msmd.phasecenter(fid[name])
+                return pc['m0']['value'], pc['m1']['value']
+            def sep(a, b):
+                (ra1, de1), (ra2, de2) = radec(a), radec(b)
+                return np.degrees(np.arccos(np.clip(np.sin(de1)*np.sin(de2) + np.cos(de1)*np.cos(de2)*np.cos(ra1-ra2), -1, 1)))
+            is_pc = lambda it: 'CALIBRATE_PHASE' in it
+            result = {}
+            for k, (s, fname, intents) in enumerate(info):
+                if 'TARGET' not in intents:
+                    continue
+                prev = next((info[j][1] for j in range(k-1, -1, -1) if is_pc(info[j][2])), None)
+                nxt = next((info[j][1] for j in range(k+1, len(info)) if is_pc(info[j][2])), None)
+                cands = [c for c in (prev, nxt) if c is not None]
+                if not cands:
+                    raise ValueError(f'No phase calibrator scan around target scan {s} ({fname})')
+                if len(set(cands)) > 1 or len(cands) == 1:
+                    choice = min(set(cands), key=lambda c: sep(fname, c))
+                    self.log.warning(f'Target scan {s} ({fname}): bracketing phase cals {prev} / {nxt}; using closest on sky: {choice}')
+                else:
+                    choice = cands[0]
+                if fname in result and result[fname] != choice:
+                    raise ValueError(f'Target {fname} maps to two phase calibrators: {result[fname]} and {choice}')
+                result[fname] = choice
+            for t, pc in result.items():
+                self.log.info(f'Target {t} -> phase calibrator {pc} (separation {sep(t, pc):.1f} deg)')
+            return result
+        finally:
+            msmd.close()
+
     # Known 3C286 / J1331+3030 aliases used as pol calibrator at MeerKAT
-    _POL_CAL_NAMES = ('J1331+3030', '3C286', '3c286')
+    # 3C138 (J0521+1638) added; 3C286 is preferred if both are present
+    _POL_CAL_NAMES = ('J1331+3030', '3C286', '3c286', 'J0521+1638', '3C138', '3c138')
 
     def find_pol_calibrator(self):
         """Return the field name used as polarisation calibrator.
