@@ -198,30 +198,39 @@ class MS:
             self.log.debug(f"SPW selection (no edges): {spw_selection} - total {nchan} channels, excluding first and last {nchan//20} channels")
             return spw_selection
 
-    def find_reference_antenna(self):
+    def find_reference_antenna(self, field='', ncand=5):
         """
-        Return the name of the most distant unflagged antenna from the array centre.
+        Return a central, stable reference antenna.
 
-        Reads POSITION (ITRF XYZ) and FLAG_ROW from the ANTENNA subtable,
-        computes each unflagged antenna's distance from the centroid of all
-        unflagged positions, and returns the one furthest away.
+        Candidates are the `ncand` unflagged antennas closest to the centroid of the array (ITRF positions
+        from the ANTENNA subtable). Among them, the one with the lowest fraction of flagged visibilities
+        (flagdata summary, optionally restricted to `field`, e.g. the bandpass calibrator) is returned.
+        Central antennas have short baselines to most of the array and are the most stable phase reference.
         """
+        import casatasks
         with open_table(self.msfile + '::ANTENNA') as t:
-            names    = t.getcol('NAME')
-            positions = t.getcol('POSITION')   # shape (nant, 3), ITRF XYZ in metres
-            flags    = t.getcol('FLAG_ROW')
-
-        unflagged = [(name, pos) for name, pos, flag in zip(names, positions, flags) if not flag]
-        if not unflagged:
+            names = list(t.getcol('NAME'))
+            positions = np.asarray(t.getcol('POSITION'))   # casatools: shape (3, nant)
+            flags = t.getcol('FLAG_ROW')
+        if positions.shape[0] == 3 and positions.shape[1] == len(names):
+            positions = positions.T                         # -> (nant, 3), ITRF XYZ in metres
+        ok = [i for i in range(len(names)) if not flags[i]]
+        if not ok:
             self.log.warning("No unflagged antenna found to use as reference.")
             return None
-
-        pos_array = np.array([pos for _, pos in unflagged])
-        centroid  = pos_array.mean(axis=0)
-        distances = np.linalg.norm(pos_array - centroid, axis=1)
-        best      = unflagged[np.argmax(distances)][0]
-        self.log.debug(f"Selected reference antenna (most distant from centre): {best} "
-                      f"({distances.max():.0f} m from centroid)")
+        pos = positions[ok]
+        dist = np.linalg.norm(pos - pos.mean(axis=0), axis=1)
+        cands = [names[ok[j]] for j in np.argsort(dist)[:ncand]]
+        dmap = {names[ok[j]]: dist[j] for j in range(len(ok))}
+        summ = casatasks.flagdata(vis=self.msfile, mode='summary', field=field, flagbackup=False)
+        frac = {}
+        for a in cands:
+            st = summ.get('antenna', {}).get(a)
+            frac[a] = st['flagged'] / st['total'] if st and st['total'] > 0 else 1.0
+        best = min(cands, key=lambda a: (frac[a], dmap[a]))
+        self.log.info("Reference antenna candidates (closest to array centre): " +
+                      ", ".join(f"{a} ({dmap[a]:.0f} m, {100*frac[a]:.1f}% flagged)" for a in cands))
+        self.log.info(f"Selected reference antenna: {best}")
         return best
 
     def swap_feeds(self, column='DATA'):

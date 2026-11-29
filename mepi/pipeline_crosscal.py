@@ -55,7 +55,7 @@ def run():
         ref_ant = cfg['ref_ant']
         log.info(f"Using user-specified reference antenna: {ref_ant}")
     else:
-        ref_ant = ms_cal.find_reference_antenna()
+        ref_ant = ms_cal.find_reference_antenna(field=BandPassCal)
         log.info(f"Using automatically selected reference antenna: {ref_ant}")
 
     # field ids for imaging
