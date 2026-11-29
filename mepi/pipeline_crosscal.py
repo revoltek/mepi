@@ -41,7 +41,8 @@ def run():
     if not os.path.exists(ms_cal_file):
         log.info('Splitting calibrators...')
         spw_selection = ms_full.get_spw_noedges() # select all channels but the first and last 5%
-        casa.split(vis = ms_full_file, outputvis = ms_cal_file, field = f"{BandPassCal},{PolCal},{PhaseCal}", 
+        cal_fields = ','.join(dict.fromkeys(BandPassCal_list + PolCal_list + PhaseCal_list))  # no duplicates (polcal can also be a gaincal)
+        casa.split(vis = ms_full_file, outputvis = ms_cal_file, field = cal_fields,
                    datacolumn = 'data', spw = spw_selection)
         log.info(f'Calibrators split and saved in {ms_cal_file}')
         lib_mepi.print_flags(ms_cal_file)
@@ -275,6 +276,12 @@ def run():
                 casa.applycal(vis=ms_cal_file, field=PhaseCal, parang=True, flagbackup=False, interp=['linear,linearflag','linear,linearflag'], \
                             gaintable=[tab['B'], tab['Df'], tab['Ga'], tab['Ksec'], tab['Gpsec'], tab['Tsec']])
                 for pc, pc_id in PhaseCal_ids.items():
+                    if pc in PolCal_list or pc in BandPassCal_list:
+                        # also the pol/flux calibrator (e.g. 3C286 used as gaincal of a nearby target): keep the
+                        # analytic full-Stokes setjy model; a Stokes-I wsclean model would erase its polarisation
+                        # before Kpol/Gppol/Xf are solved
+                        log.info(f'Secondary {pc} is also a pol/bandpass calibrator: keeping its setjy model, no imaging')
+                        continue
                     log.info(f'Imaging secondary {pc} (field id {pc_id}) to update its model')
                     lib_runcode.run_wsclean.run(f'-name {cfg['path_imgs']}/{pc}-selfcal -reorder -parallel-deconvolution 1024 -parallel-gridding 64 \
                         -update-model-required -weight briggs -0.2 -size 8000 8000 \
