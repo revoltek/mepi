@@ -14,7 +14,18 @@ def run():
     # solution tables
     tab = lib_sol.tab
 
-    Targets = ','.join(ms_full.find_targets())
+    # optional cfg 'exclude_targets': fields with TARGET intent that must not be split/calibrated (e.g. observed by mistake)
+    exclude = set(cfg.get('exclude_targets', []) or [])
+    all_targets = list(ms_full.find_targets())
+    for t in sorted(exclude - set(all_targets)):
+        log.warning(f'exclude_targets: {t} is not a target of this MS')
+    target_list = [t for t in all_targets if t not in exclude]
+    if exclude & set(all_targets):
+        log.info(f'Excluding targets: {sorted(exclude & set(all_targets))}')
+    if not target_list:
+        log.error('No targets left after exclude_targets.')
+        raise ValueError('No targets left after exclude_targets')
+    Targets = ','.join(target_list)
 
     #########################################################################
     # Split the target

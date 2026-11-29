@@ -31,6 +31,10 @@ A single MS can contain several phase calibrators, e.g. survey blocks where pair
 - Each secondary is imaged separately to update its model.
 - In `splittgt`, every target receives the solutions of its own calibrator through an explicit `gainfield`. The calibrator is taken from the scan sequence: the phase-calibrator scans just before and after the target (`lib_ms.target_phasecal_map`).
 
+**Calibrator that is also a gaincal.** If the polarisation (or bandpass) calibrator is also the phase calibrator of a nearby target, it is solved as a secondary like the others but it is not imaged: it keeps its analytic full-Stokes `setjy` model, which a Stokes-I `wsclean` model would otherwise overwrite before `Kpol`, `Gppol` and `Xf`.
+
+**Excluding targets.** `exclude_targets = ['NAME', ...]` in the config skips those TARGET fields in `splittgt` (e.g. fields observed by mistake).
+
 ## Polarisation calibrator models (3C286, 3C138)
 
 The models are in `mepi/lib_polcal.py`. They are evaluated on the frequencies of the MS and converted at run time into the CASA `setjy` expansions, so they work in UHF, L and the S sub-bands.
