@@ -52,6 +52,8 @@ The models are in `mepi/lib_polcal.py`. They are evaluated on the frequencies of
 
 **3C138** is variable (flares in 2002–2010 and 2025). Perley et al. find its polarisation below 4 GHz unchanged since 2010. Do not use it for the flux scale.
 
+**X-Y phase ambiguity (`lib_sol.xyamb`).** The doubled phase 2φ is unwrapped along frequency, so the solution is continuous up to one global 180° branch; the branch is the one the solver found in the channels where the model U of the polcal is far from zero (weights |sin 2χ_model|). The previous version compared each channel with the band mean without wrapping at ±180° and flipped solutions that cross ±180°.
+
 **CASA conventions** (checked with `setjy`):
 - `spix` uses log10(ν/ν0);
 - `polindex` and `polangle` are polynomials in (ν−ν0)/ν0;

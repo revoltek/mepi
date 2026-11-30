@@ -27,55 +27,77 @@ for name in tab:
     tab[name] = os.path.join(cfg['path_sols'], tab[name])
 
 
-def xyamb(logger, xytab, xyout=''):
+def xyamb(logger, xytab, xyout='', evpa_model_deg=None):
     """
-    Resolve the 180-degree cross-hand phase ambiguity in a CASA calibration table.
-    Calculates the mean phase and shifts every point deviating more then 90 degrees from the mean phase by 180 degrees.
+    Resolve the 180-degree ambiguity of the cross-hand (X-Y) phase solutions (Xf) of linear feeds.
 
-    Parameters:
-    xytab : str
-        Path to the input calibration table.
-    xyout : str, optional
-        Path to the output calibration table. If not specified, the input table is modified in place.
+    For each solution time and spw:
+      1. continuity in frequency: the doubled phase 2*phi has no ambiguity; it is unwrapped along the
+         valid channels and halved, giving a solution continuous in frequency up to one global 180-deg branch;
+      2. global branch: chosen to agree with the raw solver output in the 'anchor' channels. The solver
+         picks the right branch where the model Stokes U of the polcal has the same sign as the data, which
+         is safe where the model EVPA is far from 0/90 deg. With evpa_model_deg (callable: freq [Hz] -> model
+         EVPA [deg], including any ionospheric rotation) the anchors are weighted by |sin(2 chi_model)|;
+         without it all valid channels have equal weight (majority).
+    Channels whose final phase differs from the raw one by 180 deg are flipped (CPARAM *= -1).
+    The previous version compared each phase with the band mean without wrapping at +-180 deg and wrongly
+    flipped solutions that cross +-180 deg.
     """
-    tb=table()
-
+    tb = table()
     if xyout == '':
         xyout = xytab
     if xyout != xytab:
         tb.open(xytab)
-        tb.copy(xyout)
+        tb.copy(xyout, deep=True)
         tb.clearlocks()
         tb.close()
 
-    tb.open(xyout, nomodify=False)
-
-    spw_ids = np.unique(tb.getcol('SPECTRAL_WINDOW_ID'))
-
-    for spw in spw_ids:
-        st = tb.query('SPECTRAL_WINDOW_ID=='+str(spw))
-        if st.nrows() > 0:
-            c = st.getcol('CPARAM')
-            fl = st.getcol('FLAG')
-            num_channels = c.shape[1]
-            num_scans = c.shape[2]
-            flipped_channels = 0
-            avg_phase = np.angle(np.mean(c[0, :, :][~fl[0,:,:]]), True)
-            logger.info('xyamb: Average phase = '+str(avg_phase))
-            for ch in range(num_channels):
-                for scan in range(num_scans):
-                    valid_data = c[0, ch, scan][~fl[0, ch, scan]]
-                    if np.size(valid_data) > 0:
-                        xyph0 = np.angle(np.mean(valid_data), True)
-                        phase_diff = np.abs(xyph0 - avg_phase)
-                        if phase_diff >= 100.0:
-                            flipped_channels += 1
-                            c[0, ch, scan] *= -1.0
-                            st.putcol('CPARAM', c)
-            logger.info('xyamb: Flipped '+str(flipped_channels)+' channels in SPW '+str(spw))
-            st.close()
-            time.sleep(1)
-    
-    tb.clearlocks()
-    tb.flush()
+    tb.open(xyout + '/SPECTRAL_WINDOW')
+    chan_freqs = [tb.getcell('CHAN_FREQ', i) for i in range(tb.nrows())]
     tb.close()
+
+    tb.open(xyout, nomodify=False)
+    c = tb.getcol('CPARAM')          # (npol, nchan, nrow)
+    fl = tb.getcol('FLAG')
+    spws = tb.getcol('SPECTRAL_WINDOW_ID')
+    times = tb.getcol('TIME')
+    nflip_tot = 0
+    for spw in np.unique(spws):
+        freqs = np.asarray(chan_freqs[spw])
+        if evpa_model_deg is not None:
+            w_anchor = np.abs(np.sin(2 * np.radians(np.asarray(evpa_model_deg(freqs), dtype=float))))
+        else:
+            w_anchor = np.ones(len(freqs))
+        for t in np.unique(times[spws == spw]):
+            rows = np.where((spws == spw) & (times == t))[0]
+            for ipol in range(c.shape[0]):
+                # one representative phase per channel (Xf is the same for all antennas): vector mean over rows
+                z = np.where(fl[ipol][:, rows], 0, c[ipol][:, rows]).sum(axis=1)
+                valid = np.abs(z) > 0
+                if valid.sum() < 2:
+                    continue
+                ph_raw = np.angle(z)                                  # rad
+                idx = np.where(valid)[0]
+                dbl = np.unwrap(2 * ph_raw[idx])
+                jumps = np.abs(np.diff(dbl)) / 2
+                if np.any(jumps > np.radians(45)):
+                    logger.warning(f'xyamb: spw {spw}: Xf changes by up to {np.degrees(jumps.max()):.0f} deg between adjacent '
+                                   f'valid channels; continuity may be unreliable there')
+                ph_cont = dbl / 2
+                # 0 or pi offset of the raw solution from the continuous one, per channel
+                d = np.angle(np.exp(1j * (ph_raw[idx] - ph_cont)))
+                same = np.abs(d) < np.pi / 2
+                w = w_anchor[idx]
+                branch = 0.0 if w[same].sum() >= w[~same].sum() else np.pi
+                ph_final = ph_cont + branch
+                flip = np.abs(np.angle(np.exp(1j * (ph_final - ph_raw[idx])))) > np.pi / 2
+                for k in idx[flip]:
+                    c[ipol, k, rows] *= -1.0
+                nflip_tot += int(flip.sum())
+                logger.info(f'xyamb: spw {spw} time {t:.0f} pol {ipol}: flipped {int(flip.sum())}/{len(idx)} channels '
+                            f'(anchor weight agreeing with the global branch: {max(w[same].sum(), w[~same].sum()) / w.sum():.2f})')
+    tb.putcol('CPARAM', c)
+    tb.flush()
+    tb.clearlocks()
+    tb.close()
+    logger.info(f'xyamb: flipped {nflip_tot} channel solutions in total')
