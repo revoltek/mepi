@@ -27,7 +27,7 @@ for name in tab:
     tab[name] = os.path.join(cfg['path_sols'], tab[name])
 
 
-def xyamb(logger, xytab, xyout='', evpa_model_deg=None):
+def xyamb(logger, xytab, xyout='', evpa_model_deg=None, outlier_deg=20):
     """
     Resolve the 180-degree ambiguity of the cross-hand (X-Y) phase solutions (Xf) of linear feeds.
 
@@ -39,6 +39,8 @@ def xyamb(logger, xytab, xyout='', evpa_model_deg=None):
          is safe where the model EVPA is far from 0/90 deg. With evpa_model_deg (callable: freq [Hz] -> model
          EVPA [deg], including any ionospheric rotation) the anchors are weighted by |sin(2 chi_model)|;
          without it all valid channels have equal weight (majority).
+    Channels more than outlier_deg off a running median of the continuous phase (+-3 channels) are flagged
+    first (noisy solutions, e.g. RFI); applycal with 'linearflag' then flags those channels in the data.
     Channels whose final phase differs from the raw one by 180 deg are flipped (CPARAM *= -1).
     The previous version compared each phase with the band mean without wrapping at +-180 deg and wrongly
     flipped solutions that cross +-180 deg.
@@ -79,6 +81,15 @@ def xyamb(logger, xytab, xyout='', evpa_model_deg=None):
                 ph_raw = np.angle(z)                                  # rad
                 idx = np.where(valid)[0]
                 dbl = np.unwrap(2 * ph_raw[idx])
+                # flag channels off the smooth trend (e.g. RFI): running median over +-3 valid channels
+                med = np.array([np.median(dbl[max(0, i - 3):i + 4]) for i in range(len(dbl))])
+                bad = np.abs(dbl - med) / 2 > np.radians(outlier_deg)
+                if bad.any():
+                    fl[ipol][np.ix_(idx[bad], rows)] = True
+                    logger.warning(f'xyamb: spw {spw} time {t:.0f} pol {ipol}: flagged {int(bad.sum())} channels more than '
+                                   f'{outlier_deg} deg off the running median: {np.round(freqs[idx[bad]] / 1e6).tolist()} MHz')
+                    idx = idx[~bad]
+                    dbl = np.unwrap(2 * ph_raw[idx])
                 jumps = np.abs(np.diff(dbl)) / 2
                 if np.any(jumps > np.radians(45)):
                     logger.warning(f'xyamb: spw {spw}: Xf changes by up to {np.degrees(jumps.max()):.0f} deg between adjacent '
@@ -97,6 +108,7 @@ def xyamb(logger, xytab, xyout='', evpa_model_deg=None):
                 logger.info(f'xyamb: spw {spw} time {t:.0f} pol {ipol}: flipped {int(flip.sum())}/{len(idx)} channels '
                             f'(anchor weight agreeing with the global branch: {max(w[same].sum(), w[~same].sum()) / w.sum():.2f})')
     tb.putcol('CPARAM', c)
+    tb.putcol('FLAG', fl)
     tb.flush()
     tb.clearlocks()
     tb.close()
