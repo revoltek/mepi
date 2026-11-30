@@ -111,21 +111,40 @@ def run():
             lib_runcode.run_mask_ms.run(f"--mask {lib_runcode.rfimask} --accumulation_mode or --memory 4096 --uvrange 0~1000 --statistics {ms_cal_file}")
         lib_mepi.print_flags(ms_cal_file)
 
+    # cfg 'polcal_iono_rm': ionospheric RM [rad/m2] of the polcal scan added to its model, or 'fit' (see pol_cal)
+    rm_mode = cfg.get('polcal_iono_rm', 0.0)
+    rm_mode = 'fit' if isinstance(rm_mode, str) and rm_mode.lower() == 'fit' else float(rm_mode)
+
+    def set_polcal_model(cal, rm_iono):
+        """3C286 / 3C138 model from lib_polcal (Perley et al. 2026; Perley & Butler 2017), rotated by an
+        ionospheric RM rm_iono [rad/m2], written to MODEL_DATA of that field only."""
+        with lib_ms.open_table(ms_cal_file + '::SPECTRAL_WINDOW') as t:
+            chan_freqs = t.getcol('CHAN_FREQ').ravel()
+        m = lib_polcal.casa_model(cal, chan_freqs, iono_rm=rm_iono)
+        log.info(f"-- setting model for polarisation calibrator {cal} ({m['source']}) over {m['nu_range_GHz'][0]:.3f}-{m['nu_range_GHz'][1]:.3f} GHz: "
+                 f"I0={m['fluxdensity'][0]:.3f} Jy at {m['reffreq']}, fit residuals EVPA {m['res_evpa_deg']:.2f} deg, "
+                 f"pol. fraction {m['res_pfrac_pct']:.2f} %, I {m['res_I_pct']:.2f} %, iono RM {rm_iono:.3f} rad/m2")
+        if m['res_evpa_deg'] > 0.5:
+            log.warning(f"{cal}: EVPA model fit residual {m['res_evpa_deg']:.2f} deg is large")
+        casa.setjy(vis=ms_cal_file, field=cal, usescratch=True, standard='manual',
+                   fluxdensity=m['fluxdensity'], spix=m['spix'], reffreq=m['reffreq'],
+                   polindex=m['polindex'], polangle=m['polangle'], rotmeas=m['rotmeas'])
+
     with w.if_todo("set_flux_model"):
-        # Set flux density scale
-        for cal in set(BandPassCal.split(',')+PolCal.split(',')):
+        # Set flux density scale; polcal last and clearcal per field, so that no model is reset after being set
+        for cal in BandPassCal_list + [p for p in PolCal_list if p not in BandPassCal_list]:
             log.info('Setting model for calibrator %s' % cal)
             if cal == 'J1939-6342':
                 if ms_cal.band == "UHF":
                     log.info('-- setting UHF-band model for flux calibrator J1939-6342')
-                    casa.clearcal(vis=ms_cal_file, addmodel=True)
+                    casa.clearcal(vis=ms_cal_file, field=cal, addmodel=True)
                     lib_runcode.run_crystalball.run(f"{ms_cal_file} -sm {os.path.join(cfg['mepi_dir'], 'parsets/J1939-6342_UHF.txt')} -f {cal} -j 2")
                 else:
                     casa.setjy(vis = ms_cal_file, field = cal, standard = 'Stevens-Reynolds 2016', usescratch = True)
             elif cal == 'J0408-6545':
                 if ms_cal.band == "UHF":
                     log.info('-- setting UHF-band model for flux calibrator J0408-6545')
-                    casa.clearcal(vis=ms_cal_file, addmodel=True)
+                    casa.clearcal(vis=ms_cal_file, field=cal, addmodel=True)
                     lib_runcode.run_crystalball.run(f"{ms_cal_file} -sm {os.path.join(cfg['mepi_dir'], 'parsets/J0408-6545_UHF.txt')} -f {cal} -j 2")
                 else:
                     a=-0.9790; b=3.3662; c=-1.1216; d=0.0861
@@ -133,24 +152,7 @@ def run():
                     casa.setjy(vis = ms_cal_file, field = cal, usescratch = True, standard = 'manual', \
                         spix = [spix0, spix1, spix2, 0], fluxdensity = fluxdensity, reffreq = '%f Hz'%(reffreq))
             elif cal in lib_polcal.ALIASES:
-                # 3C286 / 3C138: EVPA from Perley et al. 2026 (arXiv:2603.09001), fractional polarisation from their
-                # Figs. 12-13, Stokes I from Perley & Butler 2017; converted to the CASA expansions over the MS band
-                # (see lib_polcal). cfg 'polcal_iono_rm' [rad/m2] = ionospheric RM during the polcal scan, added to the
-                # model so that the X-Y phase (Xf) does not absorb it.
-                rm_iono = float(cfg.get('polcal_iono_rm', 0.0))
-                if rm_iono == 0.0:
-                    log.warning(f"{cal}: no ionospheric RM in the model (polcal_iono_rm = 0); Xf will absorb the ionospheric Faraday rotation of the polcal scan")
-                with lib_ms.open_table(ms_cal_file + '::SPECTRAL_WINDOW') as t:
-                    chan_freqs = t.getcol('CHAN_FREQ').ravel()
-                m = lib_polcal.casa_model(cal, chan_freqs, iono_rm=rm_iono)
-                log.info(f"-- setting model for polarisation calibrator {cal} ({m['source']}) over {m['nu_range_GHz'][0]:.3f}-{m['nu_range_GHz'][1]:.3f} GHz: "
-                         f"I0={m['fluxdensity'][0]:.3f} Jy at {m['reffreq']}, fit residuals EVPA {m['res_evpa_deg']:.2f} deg, "
-                         f"pol. fraction {m['res_pfrac_pct']:.2f} %, I {m['res_I_pct']:.2f} %, iono RM {rm_iono} rad/m2")
-                if m['res_evpa_deg'] > 0.5:
-                    log.warning(f"{cal}: EVPA model fit residual {m['res_evpa_deg']:.2f} deg is large")
-                casa.setjy(vis=ms_cal_file, field=cal, usescratch=True, standard='manual',
-                           fluxdensity=m['fluxdensity'], spix=m['spix'], reffreq=m['reffreq'],
-                           polindex=m['polindex'], polangle=m['polangle'], rotmeas=m['rotmeas'])
+                set_polcal_model(cal, 0.0 if rm_mode == 'fit' else rm_mode)
             else:
                 log.error(f"Unknown calibrator {cal}")
                 sys.exit(1)
@@ -326,20 +328,27 @@ def run():
                 casa.flagdata(vis=ms_cal_file, mode='extend', field=PolCal, datacolumn='residual', growtime=80, growfreq=80, flagbackup=False, growaround=True, flagnearfreq=True)
                 lib_runcode.run_shadems.run(f"-x FREQ -y CORRECTED_DATA:amp --field {PolCal} --corr XY,YX --png '{cfg['path_plots']}/PolCal-cross-preXf-flag.png' {ms_cal_file}")
 
-        # Xf that is constant within a scan, but it drift slowly with time, try not combining scans
-        casa.polcal(vis=ms_cal_file, caltable=tab['Xf'], field=PolCal, poltype='Xf', solint='inf,10MHz', refant=ref_ant, interp=['linear,linearflag','linear,linearflag'],
-        combine='', preavg=-1., gaintable=[tab['B'], tab['Df'], tab['Ga'], tab['Tsec'], tab['Kpol'], tab['Gppol']])
-        lib_runcode.run_ragavi.run(f'--table {tab["Xf"]} --yaxis phase --plotname {cfg['path_plots']}/cal_Pol-Xf.png')
-        # plotms(vis=tab['Xf'], xaxis='freq', yaxis='phase')
-        log.info('Crosscal: Correcting for phase ambiguity')
-        lib_sol.xyamb(log, xytab=tab['Xf'] ,xyout=tab['Xf_ambcorr'])
-        lib_runcode.run_ragavi.run(f'--table {tab["Xf_ambcorr"]} --yaxis phase --plotname {cfg['path_plots']}/cal_Pol-Xfambcorr.png')
-        # plotms(vis=tab['Xf_ambcorr'], xaxis='freq', yaxis='phase')
-
-        log.info('Applying calibration to PolCal and test imaging...')
-        # Final applycal to PolCal to check pol quality
-        casa.applycal(vis=ms_cal_file, field=PolCal, parang=True, flagbackup=False, interp=['linear,linearflag','linear,linearflag', 'linear,linearflag'], \
-                    gaintable=[tab['B'], tab['Df'], tab['Xf_ambcorr'], tab['Ga'], tab['Tsec'], tab['Kpol'], tab['Gppol']])
+        # X-Y phase. Linear feeds: Xf cannot absorb a Q<->U rotation, so an ionospheric RM missing from the polcal
+        # model stays in its calibrated angles and flips Xf by 180 deg where model and data U differ in sign.
+        # With polcal_iono_rm = 'fit' Xf is solved twice: the RM left after the first solution goes into the model.
+        rm_iono = 0.0 if rm_mode == 'fit' else rm_mode
+        for it in range(2 if rm_mode == 'fit' else 1):
+            set_polcal_model(PolCal, rm_iono)
+            # Xf that is constant within a scan, but it drift slowly with time, try not combining scans
+            casa.polcal(vis=ms_cal_file, caltable=tab['Xf'], field=PolCal, poltype='Xf', solint='inf,10MHz', refant=ref_ant, interp=['linear,linearflag','linear,linearflag'],
+            combine='', preavg=-1., gaintable=[tab['B'], tab['Df'], tab['Ga'], tab['Tsec'], tab['Kpol'], tab['Gppol']])
+            lib_runcode.run_ragavi.run(f'--table {tab["Xf"]} --yaxis phase --plotname {cfg['path_plots']}/cal_Pol-Xf.png')
+            log.info('Crosscal: Correcting for phase ambiguity')
+            evpa = lambda f, rm=rm_iono: lib_polcal.evpa_deg(lib_polcal.ALIASES[PolCal], f / 1e9) + np.degrees(rm * (lib_polcal.C / f) ** 2)
+            lib_sol.xyamb(log, xytab=tab['Xf'], xyout=tab['Xf_ambcorr'], evpa_model_deg=evpa)
+            lib_runcode.run_ragavi.run(f'--table {tab["Xf_ambcorr"]} --yaxis phase --plotname {cfg['path_plots']}/cal_Pol-Xfambcorr.png')
+            log.info('Applying calibration to PolCal and test imaging...')
+            casa.applycal(vis=ms_cal_file, field=PolCal, parang=True, flagbackup=False, interp=['linear,linearflag','linear,linearflag', 'linear,linearflag'], \
+                        gaintable=[tab['B'], tab['Df'], tab['Xf_ambcorr'], tab['Ga'], tab['Tsec'], tab['Kpol'], tab['Gppol']])
+            rm, rm_err, off, off_err = lib_polcal.measure_rotation(ms_cal_file, PolCal)
+            log.info(f'PolCal angle - model (model iono RM {rm_iono:.2f}): RM = {rm:.2f} +- {rm_err:.2f} rad/m2, offset = {off:.1f} +- {off_err:.1f} deg')
+            if it == 0:
+                rm_iono += rm
         lib_runcode.run_shadems.run(f"-x FREQ -y CORRECTED_DATA:amp --field {PolCal} --corr XY,YX --png '{cfg['path_plots']}/PolCal-cross-postXf.png' {ms_cal_file}") # check if the amp are reduced and no big waves/spikes should be there
 
         # test image of the polcal - no update model!

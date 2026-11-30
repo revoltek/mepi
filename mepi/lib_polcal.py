@@ -115,3 +115,33 @@ def casa_model(cal_name, freqs_hz, iono_rm=0.0):
             'reffreq': f'{nu0 * 1e9:.1f}Hz', 'polindex': [float(v) for v in cp], 'polangle': polangle,
             'rotmeas': float(iono_rm), 'res_evpa_deg': float(np.degrees(res_a)), 'res_pfrac_pct': float(100 * res_p),
             'res_I_pct': float(100 * res_i), 'nu_range_GHz': (float(nu.min()), float(nu.max()))}
+
+
+
+def measure_rotation(ms_file, field, nbins=40, max_rows=8000):
+    """Angle of the calibrated polcal (CORRECTED_DATA) minus its model (MODEL_DATA), fitted as a + RM lambda^2.
+
+    Cross-correlations of `field` (<= max_rows rows) are vector-averaged in nbins frequency bins; with linear feeds
+    and parallactic angle applied Q = (XX-YY)/2 and U = Re(XY+YX)/2. Weighted by the model polarised flux.
+    Returns (RM [rad/m2], RM error, a [deg], a error).
+    """
+    from casatools import table
+    def col(sub, name):
+        t = table(f'{ms_file}/{sub}'); v = t.getcol(name); t.close(); return v
+    fid = list(col('FIELD', 'NAME')).index(field)
+    freq = col('SPECTRAL_WINDOW', 'CHAN_FREQ')[:, 0]
+    edges = np.linspace(0, len(freq), nbins, endpoint=False).astype(int)
+    nu = np.add.reduceat(freq, edges) / np.diff(np.append(edges, len(freq)))
+    tb = table(ms_file); sel = tb.query(f'FIELD_ID=={fid} && ANTENNA1!=ANTENNA2')
+    step = max(1, sel.nrows() // max_rows)
+    good = ~sel.getcol('FLAG', 0, -1, step)
+    qu = {}
+    for c in ('MODEL_DATA', 'CORRECTED_DATA'):
+        d = np.add.reduceat(np.where(good, sel.getcol(c, 0, -1, step), 0).sum(axis=2), edges, axis=1)   # (4, nbins)
+        qu[c] = (d[0] - d[3]).real, (d[1] + d[2]).real                                                   # Q, U
+    sel.close(); tb.close()
+    (qm, um), (qc, uc) = qu['MODEL_DATA'], qu['CORRECTED_DATA']
+    dchi = np.degrees(np.angle((qc + 1j * uc) * (qm - 1j * um))) / 2
+    ok = np.isfinite(dchi) & (np.hypot(qm, um) > 0)
+    (rm, a), cov = np.polyfit((C / nu[ok]) ** 2, dchi[ok], 1, w=np.hypot(qm, um)[ok], cov=True)
+    return np.radians(rm), np.radians(np.sqrt(cov[0, 0])), a, np.sqrt(cov[1, 1])

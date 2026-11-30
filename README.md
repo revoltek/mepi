@@ -52,14 +52,14 @@ The models are in `mepi/lib_polcal.py`. They are evaluated on the frequencies of
 
 **3C138** is variable (flares in 2002–2010 and 2025). Perley et al. find its polarisation below 4 GHz unchanged since 2010. Do not use it for the flux scale.
 
-**X-Y phase ambiguity (`lib_sol.xyamb`).** The doubled phase 2φ is unwrapped along frequency, so the solution is continuous up to one global 180° branch; the branch is the one the solver found in the channels where the model U of the polcal is far from zero (weights |sin 2χ_model|). The previous version compared each channel with the band mean without wrapping at ±180° and flipped solutions that cross ±180°.
-
 **CASA conventions** (checked with `setjy`):
 - `spix` uses log10(ν/ν0);
 - `polindex` and `polangle` are polynomials in (ν−ν0)/ν0;
 - `rotmeas` is relative to `reffreq`.
 
-**Ionospheric rotation.** Set `polcal_iono_rm` (rad/m²) in the config to the ionospheric RM during the polcal scan, e.g. from spinifex or RMextract. It is added to the model as an absolute rotation RM·λ², so that `Xf` does not absorb it. The default of 0 logs a warning.
+**Ionospheric rotation.** With linear feeds the X-Y phase (`Xf`) cannot absorb a rotation between Q and U: an ionospheric RM during the polcal scan that is missing from the model stays in the calibrated polcal angles, and where model and data Stokes U have opposite signs it flips `Xf` by 180°. `polcal_iono_rm` (rad/m²) adds an absolute rotation RM·λ² to the polcal model. With `polcal_iono_rm = 'fit'` the pipeline solves `Xf`, measures the polcal angle against the model (`lib_polcal.measure_rotation`: Δχ = a + RM·λ² from CORRECTED vs MODEL visibilities), sets the model with the fitted RM and solves `Xf` again. Both fits (RM and offset `a`, an absolute-angle check) are logged. On the MAGPIE pilot the fitted RMs (−1.0 to −3.0 rad/m²) have the same sign and ordering as spinifex/IONEX predictions, which are 1–1.4 rad/m² larger in absolute value, and L and UHF blocks of similar epochs agree.
+
+**X-Y phase ambiguity (`lib_sol.xyamb`).** The doubled phase 2φ is unwrapped along frequency, so the solution is continuous up to one global 180° branch; the branch is the one the solver found in the channels where the model U of the polcal is far from zero (weights |sin 2χ_model|). The previous version compared each channel with the band mean without wrapping at ±180° and flipped solutions that cross ±180°.
 
 The models reproduce the literature curves to within 0.2° (EVPA) and 0.1% (fraction).
 
