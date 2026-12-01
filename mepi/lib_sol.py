@@ -40,8 +40,8 @@ def xyamb(logger, xytab, xyout='', evpa_model_deg=None, outlier_deg=20):
          EVPA [deg], including any ionospheric rotation) the anchors are weighted by |sin(2 chi_model)|;
          without it all valid channels have equal weight (majority).
     Channels more than outlier_deg off the vector mean of their +-3 valid neighbours (doubled phase, iteratively,
-    worst first) are flagged first (noisy solutions, e.g. RFI); applycal with 'linearflag' then flags those
-    channels in the data.
+    worst first) are excluded (noisy solutions, e.g. RFI) and, at the end, replaced by the final phase
+    interpolated from the good channels (not flagged, so that applycal does not flag those channels in the data).
     Channels whose final phase differs from the raw one by 180 deg are flipped (CPARAM *= -1).
     The previous version compared each phase with the band mean without wrapping at +-180 deg and wrongly
     flipped solutions that cross +-180 deg.
@@ -94,13 +94,13 @@ def xyamb(logger, xytab, xyout='', evpa_model_deg=None, outlier_deg=20):
                         break
                     keep[k[dev.argmax()]] = False
                 bad = ~keep
-                dbl = np.unwrap(2 * ph_raw[idx])
+                idx_bad = idx[bad]
                 if bad.any():
-                    fl[ipol][np.ix_(idx[bad], rows)] = True
-                    logger.warning(f'xyamb: spw {spw} time {t:.0f} pol {ipol}: flagged {int(bad.sum())} channels more than '
-                                   f'{outlier_deg} deg off their neighbours: {np.round(freqs[idx[bad]] / 1e6).tolist()} MHz')
+                    logger.warning(f'xyamb: spw {spw} time {t:.0f} pol {ipol}: {int(bad.sum())} channels more than '
+                                   f'{outlier_deg} deg off their neighbours, replaced by interpolation: '
+                                   f'{np.round(freqs[idx_bad] / 1e6).tolist()} MHz')
                     idx = idx[~bad]
-                    dbl = np.unwrap(2 * ph_raw[idx])
+                dbl = np.unwrap(2 * ph_raw[idx])
                 jumps = np.abs(np.diff(dbl)) / 2
                 if np.any(jumps > np.radians(45)):
                     logger.warning(f'xyamb: spw {spw}: Xf changes by up to {np.degrees(jumps.max()):.0f} deg between adjacent '
@@ -119,6 +119,14 @@ def xyamb(logger, xytab, xyout='', evpa_model_deg=None, outlier_deg=20):
                 for k in idx[flip]:
                     c[ipol, k, rows] *= -1.0
                 nflip_tot += int(flip.sum())
+                # outliers: Xf interpolated in frequency from the good channels (continuous phase, constant at the
+                # band edges), left unflagged so that applycal does not flag the data there
+                if len(idx_bad):
+                    amp = np.abs(c[ipol][np.ix_(idx, rows)]).mean()
+                    ph_bad = np.interp(freqs[idx_bad], freqs[idx], ph_final)
+                    for k, p in zip(idx_bad, ph_bad):
+                        c[ipol, k, rows] = amp * np.exp(1j * p)
+                        fl[ipol, k, rows] = False
                 logger.info(f'xyamb: spw {spw} time {t:.0f} pol {ipol}: flipped {int(flip.sum())}/{len(idx)} channels '
                             f'(anchor weight agreeing with the global branch: {max(w[same].sum(), w[~same].sum()) / w.sum():.2f})')
     tb.putcol('CPARAM', c)
