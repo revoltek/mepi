@@ -117,56 +117,42 @@ class MS:
         return self._find_fields_for_intent("TARGET*")
 
     def target_phasecal_map(self):
-        """Return {target_name: phase_calibrator_name}.
-
-        For every TARGET scan, take the phase-calibrator scans immediately before and after it in time.
-        In G-T-T-G observing cycles both are the same field. If they differ, or one side is
-        missing, the calibrator closest on the sky among the candidates is used and a warning is logged.
-        A target observed in several scans must map to a single calibrator, otherwise an error is raised.
-        """
-        import numpy as np
+        """{target: phase calibrator}, from the phase-calibrator scans just before and after each target scan.
+        If these differ (or only one exists) the one closest on the sky is used, with a warning.
+        A target must map to a single calibrator."""
         msmd = msmetadata()
         msmd.open(self.msfile)
         try:
-            scans = sorted(msmd.scannumbers(), key=lambda s: np.min(msmd.timesforscan(s)))
-            info = []
-            for s in scans:
-                fname = msmd.fieldsforscan(s, asnames=True)[0]
-                intents = ','.join(msmd.intentsforscan(s))
-                info.append((s, fname, intents))
-            fid = {n: i for i, n in enumerate(msmd.fieldnames())}
-            def radec(name):
-                pc = msmd.phasecenter(fid[name])
-                return pc['m0']['value'], pc['m1']['value']
-            def sep(a, b):
-                (ra1, de1), (ra2, de2) = radec(a), radec(b)
-                return np.degrees(np.arccos(np.clip(np.sin(de1)*np.sin(de2) + np.cos(de1)*np.cos(de2)*np.cos(ra1-ra2), -1, 1)))
-            is_pc = lambda it: 'CALIBRATE_PHASE' in it
-            result = {}
-            for k, (s, fname, intents) in enumerate(info):
-                if 'TARGET' not in intents:
-                    continue
-                prev = next((info[j][1] for j in range(k-1, -1, -1) if is_pc(info[j][2])), None)
-                nxt = next((info[j][1] for j in range(k+1, len(info)) if is_pc(info[j][2])), None)
-                cands = [c for c in (prev, nxt) if c is not None]
-                if not cands:
-                    raise ValueError(f'No phase calibrator scan around target scan {s} ({fname})')
-                if len(set(cands)) > 1 or len(cands) == 1:
-                    choice = min(set(cands), key=lambda c: sep(fname, c))
-                    self.log.warning(f'Target scan {s} ({fname}): bracketing phase cals {prev} / {nxt}; using closest on sky: {choice}')
-                else:
-                    choice = cands[0]
-                if fname in result and result[fname] != choice:
-                    raise ValueError(f'Target {fname} maps to two phase calibrators: {result[fname]} and {choice}')
-                result[fname] = choice
-            for t, pc in result.items():
-                self.log.info(f'Target {t} -> phase calibrator {pc} (separation {sep(t, pc):.1f} deg)')
-            return result
+            scans = sorted(msmd.scannumbers(), key=lambda s: msmd.timesforscan(s).min())
+            fields = [msmd.fieldsforscan(s, asnames=True)[0] for s in scans]
+            intents = [','.join(msmd.intentsforscan(s)) for s in scans]
+            radec = {n: [msmd.phasecenter(i)[m]['value'] for m in ('m0', 'm1')] for i, n in enumerate(msmd.fieldnames())}
         finally:
             msmd.close()
 
-    # Known 3C286 / J1331+3030 aliases used as pol calibrator at MeerKAT
-    # 3C138 (J0521+1638) added; 3C286 is preferred if both are present
+        def sep(a, b):
+            (ra1, de1), (ra2, de2) = radec[a], radec[b]
+            return np.degrees(np.arccos(np.clip(np.sin(de1)*np.sin(de2) + np.cos(de1)*np.cos(de2)*np.cos(ra1-ra2), -1, 1)))
+
+        is_pc = ['CALIBRATE_PHASE' in it for it in intents]
+        result = {}
+        for k, tgt in enumerate(fields):
+            if 'TARGET' not in intents[k]:
+                continue
+            prev = [fields[j] for j in range(k) if is_pc[j]][-1:]
+            nxt = [fields[j] for j in range(k + 1, len(fields)) if is_pc[j]][:1]
+            if not prev + nxt:
+                raise ValueError(f'No phase calibrator scan around target scan {scans[k]} ({tgt})')
+            pc = prev[0] if prev == nxt else min(set(prev + nxt), key=lambda c: sep(tgt, c))
+            if prev != nxt:
+                self.log.warning(f'Target scan {scans[k]} ({tgt}): phase cals before/after {prev}/{nxt}; using closest on sky: {pc}')
+            if result.setdefault(tgt, pc) != pc:
+                raise ValueError(f'Target {tgt} maps to two phase calibrators: {result[tgt]} and {pc}')
+        for t, pc in result.items():
+            self.log.info(f'Target {t} -> phase calibrator {pc} ({sep(t, pc):.1f} deg)')
+        return result
+
+    # Known names of the pol calibrators at MeerKAT (3C286 preferred if both are present)
     _POL_CAL_NAMES = ('J1331+3030', '3C286', '3c286', 'J0521+1638', '3C138', '3c138')
 
     def find_pol_calibrator(self):
@@ -199,38 +185,23 @@ class MS:
             return spw_selection
 
     def find_reference_antenna(self, field='', ncand=5):
-        """
-        Return a central, stable reference antenna.
-
-        Candidates are the `ncand` unflagged antennas closest to the centroid of the array (ITRF positions
-        from the ANTENNA subtable). Among them, the one with the lowest fraction of flagged visibilities
-        (flagdata summary, optionally restricted to `field`, e.g. the bandpass calibrator) is returned.
-        Central antennas have short baselines to most of the array and are the most stable phase reference.
-        """
+        """Central, stable reference antenna: among the ncand unflagged antennas closest to the array centre,
+        the one with the fewest flagged visibilities (optionally on `field`, e.g. the bandpass calibrator)."""
         import casatasks
         with open_table(self.msfile + '::ANTENNA') as t:
-            names = list(t.getcol('NAME'))
-            positions = np.asarray(t.getcol('POSITION'))   # casatools: shape (3, nant)
-            flags = t.getcol('FLAG_ROW')
-        if positions.shape[0] == 3 and positions.shape[1] == len(names):
-            positions = positions.T                         # -> (nant, 3), ITRF XYZ in metres
-        ok = [i for i in range(len(names)) if not flags[i]]
-        if not ok:
+            names = t.getcol('NAME')
+            positions = t.getcol('POSITION').T          # (nant, 3), ITRF XYZ in metres
+            ok = np.where(~t.getcol('FLAG_ROW'))[0]
+        if not len(ok):
             self.log.warning("No unflagged antenna found to use as reference.")
             return None
-        pos = positions[ok]
-        dist = np.linalg.norm(pos - pos.mean(axis=0), axis=1)
-        cands = [names[ok[j]] for j in np.argsort(dist)[:ncand]]
-        dmap = {names[ok[j]]: dist[j] for j in range(len(ok))}
-        summ = casatasks.flagdata(vis=self.msfile, mode='summary', field=field, flagbackup=False)
-        frac = {}
-        for a in cands:
-            st = summ.get('antenna', {}).get(a)
-            frac[a] = st['flagged'] / st['total'] if st and st['total'] > 0 else 1.0
-        best = min(cands, key=lambda a: (frac[a], dmap[a]))
+        dist = np.linalg.norm(positions[ok] - positions[ok].mean(axis=0), axis=1)
+        cands = {names[ok[j]]: dist[j] for j in np.argsort(dist)[:ncand]}
+        st = casatasks.flagdata(vis=self.msfile, mode='summary', field=field, flagbackup=False)['antenna']
+        frac = {a: st[a]['flagged'] / st[a]['total'] if st.get(a, {}).get('total') else 1.0 for a in cands}
+        best = min(cands, key=lambda a: (frac[a], cands[a]))
         self.log.info("Reference antenna candidates (closest to array centre): " +
-                      ", ".join(f"{a} ({dmap[a]:.0f} m, {100*frac[a]:.1f}% flagged)" for a in cands))
-        self.log.info(f"Selected reference antenna: {best}")
+                      ", ".join(f"{a} ({cands[a]:.0f} m, {100*frac[a]:.1f}% flagged)" for a in cands) + f"; selected: {best}")
         return best
 
     def swap_feeds(self, column='DATA'):

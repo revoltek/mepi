@@ -14,16 +14,11 @@ def run():
     # solution tables
     tab = lib_sol.tab
 
-    # optional cfg 'exclude_targets': fields with TARGET intent that must not be split/calibrated (e.g. observed by mistake)
-    exclude = set(cfg.get('exclude_targets', []) or [])
-    all_targets = list(ms_full.find_targets())
-    for t in sorted(exclude - set(all_targets)):
-        log.warning(f'exclude_targets: {t} is not a target of this MS')
-    target_list = [t for t in all_targets if t not in exclude]
-    if exclude & set(all_targets):
-        log.info(f'Excluding targets: {sorted(exclude & set(all_targets))}')
+    # cfg 'exclude_targets': TARGET fields not to split/calibrate (e.g. observed by mistake)
+    exclude = cfg.get('exclude_targets') or []
+    target_list = [t for t in ms_full.find_targets() if t not in exclude]
+    log.info(f'Targets: {target_list}' + (f' (excluded: {exclude})' if exclude else ''))
     if not target_list:
-        log.error('No targets left after exclude_targets.')
         raise ValueError('No targets left after exclude_targets')
     Targets = ','.join(target_list)
 
@@ -51,17 +46,12 @@ def run():
     # First apply the calibration from crosscal to the target, flag, and split the target for self-calibration
     with w.if_todo("applycal"):
         log.info('Applying calibration to target...')
-        # Each target gets the secondary solutions of its own phase calibrator only
-        # (explicit gainfield, from the scan sequence of the full MS), so that 'linearflag' can never
-        # fall back on a solution of a different phase calibrator.
-        tgt2pc = ms_full.target_phasecal_map()
-        gaintable = [tab['B'], tab['Df'], tab['Xf_ambcorr'], tab['Ga'], tab['Ksec'], tab['Gpsec'], tab['Tsec']]
-        for target in ms_tgt.find_targets():
-            pc = tgt2pc[target]
-            log.info(f'Applycal to {target} with secondary solutions from {pc}')
-            casa.applycal(vis=ms_tgt_file, field=target, parang=False, flagbackup=False,
-                        interp=['linear,linearflag'] * len(gaintable),
-                        gaintable=gaintable, gainfield=['', '', '', '', pc, pc, pc])
+        # each target gets only the secondary solutions of its own phase calibrator (explicit gainfield)
+        for target, pc in ms_full.target_phasecal_map().items():
+            if target in target_list:
+                casa.applycal(vis=ms_tgt_file, field=target, parang=False, flagbackup=False, interp=['linear,linearflag'],
+                              gaintable=[tab['B'], tab['Df'], tab['Xf_ambcorr'], tab['Ga'], tab['Ksec'], tab['Gpsec'], tab['Tsec']],
+                              gainfield=['', '', '', '', pc, pc, pc])
         lib_mepi.print_flags(ms_tgt_file)
 
     with w.if_todo("flag"):

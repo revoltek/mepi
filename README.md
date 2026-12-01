@@ -26,42 +26,16 @@ with mepi.conf as the one in this repository.
 
 ## Multiple phase calibrators
 
-A single MS can contain several phase calibrators, e.g. survey blocks where pairs of targets share a gain calibrator.
-- The secondaries are solved one at a time and appended to the same tables (`Ksec`, `Gpsec`, `Tsec`). `Tsec` uses `solnorm=True`, so a joint solve would normalise over all calibrators together and transfer flux-scale errors between them.
-- Each secondary is imaged separately to update its model.
-- In `splittgt`, every target receives the solutions of its own calibrator through an explicit `gainfield`. The calibrator is taken from the scan sequence: the phase-calibrator scans just before and after the target (`lib_ms.target_phasecal_map`).
+- The secondaries are solved one at a time and appended to the same tables (`Ksec`, `Gpsec`, `Tsec`): `Tsec` has `solnorm=True`, so a joint solve would mix their flux scales. Each secondary is imaged separately to update its model.
+- In `splittgt` each target gets the solutions of its own calibrator (explicit `gainfield`), taken from the phase-calibrator scans just before and after it (`lib_ms.target_phasecal_map`).
+- A polarisation or bandpass calibrator that is also a gaincal is solved as a secondary but not imaged: it keeps its full-Stokes `setjy` model.
+- `exclude_targets = ['NAME', ...]` skips those TARGET fields in `splittgt`.
 
-**Calibrator that is also a gaincal.** If the polarisation (or bandpass) calibrator is also the phase calibrator of a nearby target, it is solved as a secondary like the others but it is not imaged: it keeps its analytic full-Stokes `setjy` model, which a Stokes-I `wsclean` model would otherwise overwrite before `Kpol`, `Gppol` and `Xf`.
+## Polarisation calibration
 
-**Excluding targets.** `exclude_targets = ['NAME', ...]` in the config skips those TARGET fields in `splittgt` (e.g. fields observed by mistake).
-
-## Polarisation calibrator models (3C286, 3C138)
-
-The models are in `mepi/lib_polcal.py`. They are evaluated on the frequencies of the MS and converted at run time into the CASA `setjy` expansions, so they work in UHF, L and the S sub-bands.
-
-| Quantity | Source | Notes |
-|---|---|---|
-| EVPA | Perley et al. 2026, arXiv:2603.09001: 3C286 eqs. 9–10, 3C138 eqs. 11–12 | Ionosphere-corrected, referenced to Venus and Mars |
-| Fractional polarisation | Read from Figs. 12–13 of the same paper; Perley & Butler 2013 above 2 GHz | Uncertainty ~0.2–0.3% |
-| Stokes I | Perley & Butler 2017 | |
-
-**Change from the previous version.**
-- The old 3C286 model used 33° at L-band and a constant 23.8° (RM 0.12 rad/m²) at UHF.
-- 3C286 actually rotates from about 24° to 29° across L-band, and from about −5° to +26° across UHF, where it also depolarises to ~2% at the bottom of the band.
-- The old model biased the absolute angles by 4–9° at L-band and by up to 30° at UHF. It also put a spurious RM on every target, of about −1 rad/m² (L) and −2.5 rad/m² (UHF).
-
-**3C138** is variable (flares in 2002–2010 and 2025). Perley et al. find its polarisation below 4 GHz unchanged since 2010. Do not use it for the flux scale.
-
-**CASA conventions** (checked with `setjy`):
-- `spix` uses log10(ν/ν0);
-- `polindex` and `polangle` are polynomials in (ν−ν0)/ν0;
-- `rotmeas` is relative to `reffreq`.
-
-**Ionospheric rotation.** With linear feeds the X-Y phase (`Xf`) cannot absorb a rotation between Q and U: an ionospheric RM during the polcal scan that is missing from the model stays in the calibrated polcal angles, and where model and data Stokes U have opposite signs it flips `Xf` by 180°. `polcal_iono_rm` (rad/m²) adds an absolute rotation RM·λ² to the polcal model. With `polcal_iono_rm = 'fit'` the pipeline solves `Xf`, measures the polcal angle against the model (`lib_polcal.measure_rotation`: Δχ = a + RM·λ² from CORRECTED vs MODEL visibilities), sets the model with the fitted RM and solves `Xf` again. Both fits (RM and offset `a`, an absolute-angle check) are logged. On the MAGPIE pilot the fitted RMs (−1.0 to −3.0 rad/m²) have the same sign and ordering as spinifex/IONEX predictions, which are 1–1.4 rad/m² larger in absolute value, and L and UHF blocks of similar epochs agree.
-
-**X-Y phase ambiguity (`lib_sol.xyamb`).** The doubled phase 2φ is unwrapped along frequency, so the solution is continuous up to one global 180° branch; the branch is the one the solver found in the channels where the model U of the polcal is far from zero (weights |sin 2χ_model|). The previous version compared each channel with the band mean without wrapping at ±180° and flipped solutions that cross ±180°.
-
-The models reproduce the literature curves to within 0.2° (EVPA) and 0.1% (fraction).
+- **Models** of 3C286 and 3C138 (`lib_polcal.py`): EVPA from Perley et al. 2026 (arXiv:2603.09001), fractional polarisation from the same paper, Stokes I from Perley & Butler 2017; valid in UHF, L and S. The previous 3C286 model (33° at L, constant at UHF) biased the angles by 4–9° at L and up to 30° at UHF.
+- **Ionospheric rotation.** With linear feeds `Xf` cannot absorb a Q↔U rotation: an ionospheric RM of the polcal scan missing from its model flips `Xf` by 180° where model and data U differ in sign. `polcal_iono_rm` (rad/m²) adds it to the model; with `'fit'`, `Xf` is solved, the RM is measured on the calibrated polcal (`lib_polcal.measure_rotation`) and `Xf` is solved again with it in the model.
+- **X-Y phase ambiguity** (`lib_sol.xyamb`): `Xf` is made continuous in frequency (doubled phase unwrapped), and the global 180° branch is the one found by the solver where the model U is far from zero. Channels more than 20° off their neighbours (RFI) are replaced by interpolation, not flagged, so that `applycal` does not flag the target data there.
 
 # RM
 

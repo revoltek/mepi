@@ -1,4 +1,4 @@
-import os, sys, shutil
+import os, sys
 import casatasks as casa
 from casatools import msmetadata
 import numpy as np
@@ -20,21 +20,15 @@ def run():
     # solution tables
     tab = lib_sol.tab
 
-    # The MS can contain several phase calibrators (e.g. one per target pair in survey blocks).
-    # Keep both the list and the CASA comma-separated selection string.
+    # lists of field names (there can be several phase calibrators) and CASA selection strings
     PhaseCal_list = ms_full.find_phase_calibrator()
-    PolCal_list = ms_full.find_pol_calibrator()
+    PolCal_list = ms_full.find_pol_calibrator()[:1]
     BandPassCal_list = ms_full.find_bandpass_calibrator()
-    if not PhaseCal_list or not PolCal_list or not BandPassCal_list:
+    if not (PhaseCal_list and PolCal_list and BandPassCal_list):
         log.error(f"Could not find all calibrators in the MS (phase: {PhaseCal_list}, pol: {PolCal_list}, bandpass: {BandPassCal_list}).")
         sys.exit(1)
-    if len(PolCal_list) > 1:
-        log.warning(f"More than one polarisation calibrator found {PolCal_list}: using only {PolCal_list[0]}")
-        PolCal_list = PolCal_list[:1]
-    PhaseCal = ','.join(PhaseCal_list)
-    PolCal = ','.join(PolCal_list)
-    BandPassCal = ','.join(BandPassCal_list)
-    log.info(f"Phase calibrators ({len(PhaseCal_list)}): {PhaseCal}")
+    PhaseCal, PolCal, BandPassCal = (','.join(l) for l in (PhaseCal_list, PolCal_list, BandPassCal_list))
+    log.info(f"Phase calibrators: {PhaseCal}")
 
     ###########################
     # Split the calibrators
@@ -64,24 +58,19 @@ def run():
     PhaseCal_ids = {pc: msmd.fieldsforname(pc)[0] for pc in PhaseCal_list}
     PolCal_id = msmd.fieldsforname(PolCal)[0]
     msmd.close()
+
     def solve_secondaries(pre, parang):
-        """Solve Ksec, Gpsec and Tsec one phase calibrator at a time, appending to the same
-        tables. The solutions of each table are applied to its own field only (gainfield) when solving the
-        next one. 'pre' are the primary/polarisation tables applied first (no gainfield selection)."""
-        for tabname in ('Ksec', 'Gpsec', 'Tsec'):
-            if os.path.exists(tab[tabname]):
-                shutil.rmtree(tab[tabname])
+        """Ksec, Gpsec, Tsec solved one phase calibrator at a time and appended to the same tables (Tsec has
+        solnorm=True: a joint solve would mix the flux scales of the calibrators). 'pre': tables applied first."""
+        gf, interp = [''] * len(pre), ['linear,linearflag']   # CASA reuses the last interp for the other tables
         for i, pc in enumerate(PhaseCal_list):
-            app = i > 0
-            gf_pre = [''] * len(pre)
-            casa.gaincal(vis=ms_cal_file, caltable=tab['Ksec'], field=pc, gaintype='K', refant=ref_ant, append=app,
-                         gaintable=pre, gainfield=gf_pre, interp=['linear,linearflag'] * len(pre))
-            casa.gaincal(vis=ms_cal_file, caltable=tab['Gpsec'], field=pc, gaintype='G', calmode='p', refant=ref_ant, append=app,
-                         gaintable=pre + [tab['Ksec']], gainfield=gf_pre + [pc], interp=['linear,linearflag'] * (len(pre) + 1))
+            casa.gaincal(vis=ms_cal_file, caltable=tab['Ksec'], field=pc, gaintype='K', refant=ref_ant, append=i > 0,
+                         gaintable=pre, gainfield=gf, interp=interp)
+            casa.gaincal(vis=ms_cal_file, caltable=tab['Gpsec'], field=pc, gaintype='G', calmode='p', refant=ref_ant, append=i > 0,
+                         gaintable=pre + [tab['Ksec']], gainfield=gf + [pc], interp=interp)
             casa.gaincal(vis=ms_cal_file, caltable=tab['Tsec'], field=pc, gaintype='T', calmode='a', solnorm=True, refant=ref_ant,
-                         parang=parang, append=app, # scalar as it can be polarised
-                         gaintable=pre + [tab['Ksec'], tab['Gpsec']], gainfield=gf_pre + [pc, pc],
-                         interp=['linear,linearflag'] * (len(pre) + 2))
+                         parang=parang, append=i > 0, # scalar as it can be polarised
+                         gaintable=pre + [tab['Ksec'], tab['Gpsec']], gainfield=gf + [pc, pc], interp=interp)
 
     # imaging parameters scaled from S1 band
     pixelscale = round(0.7 * (2.4/(ms_cal.freq_center*1e-9)), 1) # arcsec
@@ -111,21 +100,18 @@ def run():
             lib_runcode.run_mask_ms.run(f"--mask {lib_runcode.rfimask} --accumulation_mode or --memory 4096 --uvrange 0~1000 --statistics {ms_cal_file}")
         lib_mepi.print_flags(ms_cal_file)
 
-    # cfg 'polcal_iono_rm': ionospheric RM [rad/m2] of the polcal scan added to its model, or 'fit' (see pol_cal)
-    rm_mode = cfg.get('polcal_iono_rm', 0.0)
-    rm_mode = 'fit' if isinstance(rm_mode, str) and rm_mode.lower() == 'fit' else float(rm_mode)
+    # ionospheric RM [rad/m2] of the polcal scan added to its model; 'fit' = measured in pol_cal
+    iono_fit = str(cfg.get('polcal_iono_rm', 0.0)).lower() == 'fit'
+    iono_rm0 = 0.0 if iono_fit else float(cfg.get('polcal_iono_rm', 0.0))
 
     def set_polcal_model(cal, rm_iono):
-        """3C286 / 3C138 model from lib_polcal (Perley et al. 2026; Perley & Butler 2017), rotated by an
-        ionospheric RM rm_iono [rad/m2], written to MODEL_DATA of that field only."""
+        """Full-Stokes model of 3C286 / 3C138 (lib_polcal) rotated by rm_iono [rad/m2], in MODEL_DATA of that field."""
         with lib_ms.open_table(ms_cal_file + '::SPECTRAL_WINDOW') as t:
             chan_freqs = t.getcol('CHAN_FREQ').ravel()
         m = lib_polcal.casa_model(cal, chan_freqs, iono_rm=rm_iono)
-        log.info(f"-- setting model for polarisation calibrator {cal} ({m['source']}) over {m['nu_range_GHz'][0]:.3f}-{m['nu_range_GHz'][1]:.3f} GHz: "
-                 f"I0={m['fluxdensity'][0]:.3f} Jy at {m['reffreq']}, fit residuals EVPA {m['res_evpa_deg']:.2f} deg, "
-                 f"pol. fraction {m['res_pfrac_pct']:.2f} %, I {m['res_I_pct']:.2f} %, iono RM {rm_iono:.3f} rad/m2")
-        if m['res_evpa_deg'] > 0.5:
-            log.warning(f"{cal}: EVPA model fit residual {m['res_evpa_deg']:.2f} deg is large")
+        log.info(f"-- setting model for polarisation calibrator {cal} ({m['source']}): I0={m['fluxdensity'][0]:.3f} Jy at {m['reffreq']}, "
+                 f"iono RM {rm_iono:.3f} rad/m2; max fit residuals: EVPA {m['res_evpa_deg']:.2f} deg, "
+                 f"pol. fraction {m['res_pfrac_pct']:.2f} %, I {m['res_I_pct']:.2f} %")
         casa.setjy(vis=ms_cal_file, field=cal, usescratch=True, standard='manual',
                    fluxdensity=m['fluxdensity'], spix=m['spix'], reffreq=m['reffreq'],
                    polindex=m['polindex'], polangle=m['polangle'], rotmeas=m['rotmeas'])
@@ -152,7 +138,7 @@ def run():
                     casa.setjy(vis = ms_cal_file, field = cal, usescratch = True, standard = 'manual', \
                         spix = [spix0, spix1, spix2, 0], fluxdensity = fluxdensity, reffreq = '%f Hz'%(reffreq))
             elif cal in lib_polcal.ALIASES:
-                set_polcal_model(cal, 0.0 if rm_mode == 'fit' else rm_mode)
+                set_polcal_model(cal, iono_rm0)
             else:
                 log.error(f"Unknown calibrator {cal}")
                 sys.exit(1)
@@ -265,9 +251,6 @@ def run():
 
         for cc in range(3):
             log.info(f'Calibration cycle {cc+1}')
-            # Solve each phase calibrator separately (append=True). This matters for Tsec:
-            # solnorm=True normalises over all solutions in a call, so a joint solve over several
-            # secondaries with imperfect models would transfer flux-scale errors between them.
             solve_secondaries(pre=[tab['B'], tab['Df'], tab['Ga']], parang=False)
             lib_runcode.run_ragavi.run(f'--table {tab["Ksec"]} --plotname {cfg['path_plots']}/cal_Sec-K-cc{cc}.png')
             lib_runcode.run_ragavi.run(f'--table {tab["Gpsec"]} --yaxis phase --plotname {cfg['path_plots']}/cal_Sec-Gp-cc{cc}.png')
@@ -279,12 +262,7 @@ def run():
                             gaintable=[tab['B'], tab['Df'], tab['Ga'], tab['Ksec'], tab['Gpsec'], tab['Tsec']])
                 for pc, pc_id in PhaseCal_ids.items():
                     if pc in PolCal_list or pc in BandPassCal_list:
-                        # also the pol/flux calibrator (e.g. 3C286 used as gaincal of a nearby target): keep the
-                        # analytic full-Stokes setjy model; a Stokes-I wsclean model would erase its polarisation
-                        # before Kpol/Gppol/Xf are solved
-                        log.info(f'Secondary {pc} is also a pol/bandpass calibrator: keeping its setjy model, no imaging')
-                        continue
-                    log.info(f'Imaging secondary {pc} (field id {pc_id}) to update its model')
+                        continue   # keep its full-Stokes setjy model (a Stokes-I wsclean model would erase the polarisation)
                     lib_runcode.run_wsclean.run(f'-name {cfg['path_imgs']}/{pc}-selfcal -reorder -parallel-deconvolution 1024 -parallel-gridding 64 \
                         -update-model-required -weight briggs -0.2 -size 8000 8000 \
                         -scale {pixelscale}arcsec -channels-out 12 -pol I -data-column CORRECTED_DATA -niter 1000000 -mgain 0.8 -join-channels \
@@ -328,19 +306,19 @@ def run():
                 casa.flagdata(vis=ms_cal_file, mode='extend', field=PolCal, datacolumn='residual', growtime=80, growfreq=80, flagbackup=False, growaround=True, flagnearfreq=True)
                 lib_runcode.run_shadems.run(f"-x FREQ -y CORRECTED_DATA:amp --field {PolCal} --corr XY,YX --png '{cfg['path_plots']}/PolCal-cross-preXf-flag.png' {ms_cal_file}")
 
-        # X-Y phase. Linear feeds: Xf cannot absorb a Q<->U rotation, so an ionospheric RM missing from the polcal
-        # model stays in its calibrated angles and flips Xf by 180 deg where model and data U differ in sign.
-        # With polcal_iono_rm = 'fit' Xf is solved twice: the RM left after the first solution goes into the model.
-        rm_iono = 0.0 if rm_mode == 'fit' else rm_mode
-        for it in range(2 if rm_mode == 'fit' else 1):
+        # Xf. Linear feeds: Xf cannot absorb a Q<->U rotation, so the ionospheric RM of the polcal scan must be in its
+        # model, otherwise Xf flips by 180 deg where model and data U differ in sign. 'fit': Xf solved twice, the RM
+        # measured after the first pass goes into the model.
+        rm_iono = iono_rm0
+        for it in range(2 if iono_fit else 1):
             set_polcal_model(PolCal, rm_iono)
-            # Xf that is constant within a scan, but it drift slowly with time, try not combining scans
+            # Xf is constant within a scan but drifts slowly with time: scans not combined
             casa.polcal(vis=ms_cal_file, caltable=tab['Xf'], field=PolCal, poltype='Xf', solint='inf,10MHz', refant=ref_ant, interp=['linear,linearflag','linear,linearflag'],
             combine='', preavg=-1., gaintable=[tab['B'], tab['Df'], tab['Ga'], tab['Tsec'], tab['Kpol'], tab['Gppol']])
             lib_runcode.run_ragavi.run(f'--table {tab["Xf"]} --yaxis phase --plotname {cfg['path_plots']}/cal_Pol-Xf.png')
             log.info('Crosscal: Correcting for phase ambiguity')
-            evpa = lambda f, rm=rm_iono: lib_polcal.evpa_deg(lib_polcal.ALIASES[PolCal], f / 1e9) + np.degrees(rm * (lib_polcal.C / f) ** 2)
-            lib_sol.xyamb(log, xytab=tab['Xf'], xyout=tab['Xf_ambcorr'], evpa_model_deg=evpa)
+            lib_sol.xyamb(log, xytab=tab['Xf'], xyout=tab['Xf_ambcorr'],
+                          evpa_model_deg=lambda f: lib_polcal.evpa_deg(PolCal, f / 1e9, iono_rm=rm_iono))
             lib_runcode.run_ragavi.run(f'--table {tab["Xf_ambcorr"]} --yaxis phase --plotname {cfg['path_plots']}/cal_Pol-Xfambcorr.png')
             log.info('Applying calibration to PolCal and test imaging...')
             casa.applycal(vis=ms_cal_file, field=PolCal, parang=True, flagbackup=False, interp=['linear,linearflag','linear,linearflag', 'linear,linearflag'], \
@@ -361,8 +339,7 @@ def run():
     # If the secondary is polarised we should re-do its calibration including Xf
     with w.if_todo("secondary_cal_2"):
         log.info('Re-doing secondary calibrator calibration including Xf...')
-        # parang=True on T for polarised sources and Xf should also be applied, otherwise it absorbs part of the effect
-        # per-secondary solve, as in secondary_cal
+        # Xf applied and parang=True on T, otherwise T absorbs part of the polarisation of the secondaries
         solve_secondaries(pre=[tab['B'], tab['Df'], tab['Xf_ambcorr'], tab['Ga']], parang=True)
         lib_runcode.run_ragavi.run(f'--table {tab["Ksec"]} --plotname {cfg['path_plots']}/cal_Sec-K-FINAL.png')
         lib_runcode.run_ragavi.run(f'--table {tab["Gpsec"]} --yaxis phase --plotname {cfg['path_plots']}/cal_Sec-Gp-FINAL.png')

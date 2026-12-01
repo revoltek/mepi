@@ -1,26 +1,17 @@
-"""Models of the polarisation calibrators 3C286 (J1331+3030) and 3C138 (J0521+1638) for CASA setjy 'manual'.
-
-The analytic models are evaluated on the actual frequencies of the MS and converted at run time into the CASA
-expansions, so the same code works for UHF, L and the S sub-bands.
+"""Models of the polarisation calibrators 3C286 (J1331+3030) and 3C138 (J0521+1638) for CASA setjy 'manual',
+evaluated on the frequencies of the MS (UHF, L, S).
 
 Sources
-  EVPA (intrinsic, i.e. corrected for ionospheric Faraday rotation), x = log10(nu/GHz):
-    Perley, Butler, Greisen, Hugo, Tremou & Willis 2026, arXiv:2603.09001 (preprint), "Correcting Ionospheric Faraday
-    Rotation for the VLA and MeerKAT": 3C286 eqs. 9 (0.5-1 GHz) and 10 (1-50 GHz); 3C138 eqs. 11 (0.5-1 GHz) and 12
-    (1-4 GHz). VLA 2022/2025 and MeerKAT UHF data, referenced to Venus/Mars; fits better than 0.3 deg.
-    The older convention (3C286 = 33 deg below 8 GHz, Perley & Butler 2013) was imposed, not measured, and is
-    4-9 deg too high at L-band; at UHF 3C286 rotates from about -6 deg (570 MHz) to +26 deg (1 GHz).
-  Fractional polarisation: read by eye from Figs. 12 (3C286) and 13 (3C138) of the same paper (uncertainty
-    ~0.2-0.3 % absolute); above 2 GHz for 3C286 from Perley & Butler 2013 (ApJS 206, 16), Table 3. The X-Y phase
-    solution depends on the model angle, much less on the model fraction.
-  Stokes I: Perley & Butler 2017 (ApJS 230, 7), Table 5, log10 S[Jy] = sum_k a_k log10(nu/GHz)^k.
-    3C138 is variable (flares 2002-2010 and 2025): do not use it for the flux scale.
+  EVPA (intrinsic, ionosphere-corrected): Perley et al. 2026, arXiv:2603.09001, 3C286 eqs. 9-10, 3C138 eqs. 11-12
+    (VLA + MeerKAT UHF, referenced to Venus/Mars, fit better than 0.3 deg).
+  Fractional polarisation: Figs. 12-13 of the same paper (read by eye, +-0.2-0.3 %); 3C286 above 2 GHz from
+    Perley & Butler 2013 (ApJS 206, 16).
+  Stokes I: Perley & Butler 2017 (ApJS 230, 7), Table 5. 3C138 is variable: not for the flux scale.
 
-CASA conventions (checked with setjy on a MeerKAT MS, Nov 2026)
-  spix:     S = I0 (nu/nu0)^(s0 + s1 log10(nu/nu0) + ...)        (log10, as assumed in lib_mepi.fit_flux_model)
-  polindex, polangle: polynomials in (nu - nu0)/nu0; polangle in radians
-  rotmeas:  rotation RM (lambda^2 - lambda0^2), i.e. zero at reffreq. An absolute rotation (e.g. ionospheric RM of
-            the polcal scan) therefore needs RM*lambda0^2 added to polangle[0]; casa_model() does this.
+CASA conventions (checked with setjy)
+  spix: S = I0 (nu/nu0)^(s0 + s1 log10(nu/nu0) + ...); polindex, polangle [rad]: polynomials in (nu - nu0)/nu0;
+  rotmeas: rotation RM (lambda^2 - lambda0^2), zero at reffreq, so an absolute rotation also needs RM*lambda0^2 in
+  polangle[0] (done in casa_model).
 """
 import numpy as np
 
@@ -50,8 +41,9 @@ ALIASES = {'J1331+3030': '3C286', '3C286': '3C286', '3c286': '3C286',
            'J0521+1638': '3C138', '3C138': '3C138', '3c138': '3C138'}
 
 
-def evpa_deg(source, nu_ghz):
-    """Intrinsic EVPA [deg] from Perley et al. 2026."""
+def evpa_deg(source, nu_ghz, iono_rm=0.0):
+    """EVPA [deg] from Perley et al. 2026 (intrinsic), plus an ionospheric rotation iono_rm [rad/m2]."""
+    source = ALIASES[source]
     nu = np.asarray(nu_ghz, dtype=float)
     x = np.log10(nu)
     if source == '3C286':
@@ -62,7 +54,7 @@ def evpa_deg(source, nu_ghz):
         hi = -22.0 + 95.4*x - 340*x**2 + 534*x**3 - 308*x**4            # eq. 12, 1-4 GHz
     else:
         raise ValueError(f'No EVPA model for {source}')
-    return np.where(nu < 1.0, lo, hi)
+    return np.where(nu < 1.0, lo, hi) + np.degrees(iono_rm * (C / (nu * 1e9))**2)
 
 
 def pfrac(source, nu_ghz):
@@ -114,8 +106,7 @@ def casa_model(cal_name, freqs_hz, iono_rm=0.0):
     return {'source': source, 'fluxdensity': [S0, 0, 0, 0], 'spix': [float(v) for v in cs],
             'reffreq': f'{nu0 * 1e9:.1f}Hz', 'polindex': [float(v) for v in cp], 'polangle': polangle,
             'rotmeas': float(iono_rm), 'res_evpa_deg': float(np.degrees(res_a)), 'res_pfrac_pct': float(100 * res_p),
-            'res_I_pct': float(100 * res_i), 'nu_range_GHz': (float(nu.min()), float(nu.max()))}
-
+            'res_I_pct': float(100 * res_i)}
 
 
 def measure_rotation(ms_file, field, nbins=40, max_rows=8000):
