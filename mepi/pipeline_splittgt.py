@@ -49,7 +49,7 @@ def run():
         # each target gets only the secondary solutions of its own phase calibrator (explicit gainfield)
         for target, pc in ms_full.target_phasecal_map().items():
             if target in target_list:
-                casa.applycal(vis=ms_tgt_file, field=target, parang=False, flagbackup=False, interp=['linear,linearflag'],
+                casa.applycal(vis=ms_tgt_file, field=target, parang=False, flagbackup=False, interp=['linear,linearflag'] * 7,
                               gaintable=[tab['B'], tab['Df'], tab['Xf_ambcorr'], tab['Ga'], tab['Ksec'], tab['Gpsec'], tab['Tsec']],
                               gainfield=['', '', '', '', pc, pc, pc])
         lib_mepi.print_flags(ms_tgt_file)

@@ -62,15 +62,15 @@ def run():
     def solve_secondaries(pre, parang):
         """Ksec, Gpsec, Tsec solved one phase calibrator at a time and appended to the same tables (Tsec has
         solnorm=True: a joint solve would mix the flux scales of the calibrators). 'pre': tables applied first."""
-        gf, interp = [''] * len(pre), ['linear,linearflag']   # CASA reuses the last interp for the other tables
+        n, lf = len(pre), 'linear,linearflag'
         for i, pc in enumerate(PhaseCal_list):
             casa.gaincal(vis=ms_cal_file, caltable=tab['Ksec'], field=pc, gaintype='K', refant=ref_ant, append=i > 0,
-                         gaintable=pre, gainfield=gf, interp=interp)
+                         gaintable=pre, gainfield=[''] * n, interp=[lf] * n)
             casa.gaincal(vis=ms_cal_file, caltable=tab['Gpsec'], field=pc, gaintype='G', calmode='p', refant=ref_ant, append=i > 0,
-                         gaintable=pre + [tab['Ksec']], gainfield=gf + [pc], interp=interp)
+                         gaintable=pre + [tab['Ksec']], gainfield=[''] * n + [pc], interp=[lf] * (n + 1))
             casa.gaincal(vis=ms_cal_file, caltable=tab['Tsec'], field=pc, gaintype='T', calmode='a', solnorm=True, refant=ref_ant,
                          parang=parang, append=i > 0, # scalar as it can be polarised
-                         gaintable=pre + [tab['Ksec'], tab['Gpsec']], gainfield=gf + [pc, pc], interp=interp)
+                         gaintable=pre + [tab['Ksec'], tab['Gpsec']], gainfield=[''] * n + [pc, pc], interp=[lf] * (n + 2))
 
     # imaging parameters scaled from S1 band
     pixelscale = round(0.7 * (2.4/(ms_cal.freq_center*1e-9)), 1) # arcsec
