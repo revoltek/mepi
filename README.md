@@ -1,10 +1,10 @@
 # MeerKAT Pipeline (MePi)
 
-A container file with all required softwares and packages can be found at docker://tpasini/pol_meerkat:latest
+A container file with all required softwares and packages can be found at docker://tpasini/mepi:latest
 
 To run the singularity one can use (for instance):
 
-`singularity build ~/MeerKATpol.simg docker://tpasini/pol_meerkat:latest`
+`singularity build ~/MeerKATpol.simg docker://tpasini/mepi:latest`
 
 `singularity shell --pid --writable-tmpfs --cleanenv -B /homes/fdg,/local/work/fdg,/iranet/groups/ulu/fdg/,/iranet/groups/lofar/containers/ ~/MeerKATpol.simg`
 
