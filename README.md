@@ -26,22 +26,14 @@ with mepi.conf as the one in this repository.
 
 # RM
 
-## Ionospheric RM (`iono_rm`)
+## Ionospheric RM
 
-Setting `iono_rm = True` in the config adds the ionospheric Faraday rotation to the model of the polarisation calibrator 3C286 (J1331+3030):
+Both use [spinifex](https://spinifex.readthedocs.io); `iono_dir` caches the ionospheric maps.
 
-* in the `set_flux_model` step, [spinifex](https://spinifex.readthedocs.io) is used to get the mean ionospheric RM for each 3C286 scan  and `setjy` is run per scan with `RM_iono * lambda^2` added to the model polarisation angle
-* this only changes the calibrator model; the target data are corrected separately with `iono_rm_target` (below)
+* `iono_rm = True`: adds the ionospheric RM of each 3C286 scan to its model angle in `set_flux_model` (values in `<path_sols>/J1331+3030_iono_rm.json`, also used by `pol_check`)
+* `iono_rm_target = True`: corrects the averaged target MS in `splittgt` with DP3 (RM in `<path_sols>/<target>_ionosphere_rm.h5`)
 
-With linear feeds the X-Y phase solution depends only weakly on the model angle, so the effect on the calibration is small. Calibrated data, including the 3C286 image, still contain the ionospheric rotation.
-
-Setting `iono_rm_target = True` corrects the target for the ionospheric Faraday rotation in the `splittgt` step, so all self-calibration steps use corrected data:
-
-* spinifex computes the RM per antenna every 60 s towards the target and writes it to `<path_sols>/<target>_ionosphere_rm.h5`
-* DP3 applies it (`rotationmeasure000`, inverted) to the DATA column of the averaged per-target MS; the full-resolution target MS is not changed
-* the averaged MS is marked as corrected (MS keyword `MEPI_IONO_RM`), so the correction is never applied twice
-
-The two switches are independent. Check the spinifex values against the data (e.g. the 3C286 angles with `pol_check`) before using them: facetselfcal's own documentation notes that spinifex RMs were not supported by MeerKAT data in their tests.
+Check the spinifex values against the 3C286 angles (`pol_check`) before relying on them.
 
 ## Wsclean
 
