@@ -26,7 +26,7 @@ class MS:
         self.band = self.get_band()
 
     # Known band tokens in the SPECTRAL_WINDOW NAME (case-insensitive)
-    _BAND_TOKENS = ('UHF', 'S2', 'S1', 'S0', 'S', 'L')  # order matters: longer/specific first
+    _BAND_TOKENS = ('UHF', 'S4', 'S3', 'S2', 'S1', 'S0', 'S', 'L')  # order matters: longer/specific first
 
     def get_band(self):
         """
@@ -56,10 +56,16 @@ class MS:
             band = 'UHF'
         elif self.freq_center < 1.8e9:
             band = 'L'
-        elif self.freq_center < 2.6e9:
+        elif self.freq_center < 2.3e9:
             band = 'S0'
-        elif self.freq_center < 3.1e9:
+        elif self.freq_center < 2.5e9:
             band = 'S1'
+        elif self.freq_center < 2.7e9:
+            band = 'S2'
+        elif self.freq_center < 2.9e9:
+            band = 'S3'
+        elif self.freq_center < 3.2e9:
+            band = 'S4'
         else:
             band = 'S2'
         self.log.info(f"Band detection: central freq {self.freq_center*1e-6:.0f} MHz -> {band}")
@@ -80,6 +86,8 @@ class MS:
             'S0':  '0:2010~2096MHz',
             'S1':  '0:2517~2603MHz',
             'S2':  '0:2876~2962MHz',
+            'S3': '0:2876~2962MHz',
+            'S4': '0:2876~2962MHz',
         }
         spw_good = good_chans.get(self.band)
         if spw_good is None:
@@ -101,7 +109,7 @@ class MS:
         if not fields:
             self.log.warning(f"No field found for intent '{intent_pattern}'")
             return None
-        self.log.info(f"Found fields for intent '{intent_pattern}': {fields}")
+        self.log.info(f"Found fields for intent '{intent_pattern}': {', '.join(fields)}")
         return fields
 
     def find_bandpass_calibrator(self):

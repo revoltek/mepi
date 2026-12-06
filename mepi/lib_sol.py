@@ -67,7 +67,7 @@ def xyamb(logger, xytab, xyout=''):
                     valid_data = c[0, ch, scan][~fl[0, ch, scan]]
                     if np.size(valid_data) > 0:
                         xyph0 = np.angle(np.mean(valid_data), True)
-                        phase_diff = np.abs(xyph0 - avg_phase)
+                        phase_diff = np.abs((xyph0 - avg_phase + 180.0) % 360.0 - 180.0)
                         if phase_diff >= 100.0:
                             flipped_channels += 1
                             c[0, ch, scan] *= -1.0

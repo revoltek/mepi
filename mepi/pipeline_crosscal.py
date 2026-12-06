@@ -1,4 +1,4 @@
-import os, sys
+import os, sys, json
 import casatasks as casa
 from casatools import msmetadata
 import numpy as np
@@ -75,6 +75,12 @@ def run():
             casa.flagdata(vis=ms_cal_file, flagbackup=False, mode='manual', spw='*:856~880MHz, *:1658~1800MHz, *:1419.8~1421.3MHz') # suggested by SARAO for Lband
         elif ms_cal.band == "S1": 
             casa.flagdata(vis=ms_cal_file, flagbackup=False, mode='manual', spw='*:2150~2161MHz, *:2312~2324MHz, *:2198~2203MHz, *:2251.5~2253.5MHz, *:2361~2366MHz, *:2491.5~2492.5MHz') # resonances+RFI S1 band
+        elif ms_cal.band == "S3":
+            casa.flagdata(vis=ms_cal_file, flagbackup=False, mode='manual', spw='*:2405~2462MHz, *:2480.1~2501.2MHz, *:2623~2627MHz, *:3222~3282MHz')  # resonances+RFI S4 band
+        elif ms_cal.band == "S4":
+            casa.flagdata(vis=ms_cal_file, flagbackup=False, mode='manual', spw='*:2623~2627MHz, *:3222~3282MHz, *:3395~3410MHz')  # resonances+RFI S4 band
+
+
         else:
             log.warning(f"No specific flagging range defined for band {ms_cal.band}, only generic flags applied.")
 
@@ -104,23 +110,29 @@ def run():
                     casa.setjy(vis = ms_cal_file, field = cal, usescratch = True, standard = 'manual', \
                         spix = [spix0, spix1, spix2, 0], fluxdensity = fluxdensity, reffreq = '%f Hz'%(reffreq))
             elif cal == 'J1331+3030':
-                if ms_cal.band == "UHF":
-                    I = 19.27475
-                    alpha = [-0.42727, -0.14583]
-                    reffreq = '0.816GHz'
-                    polfrac = 0.06398396324
-                    polangle = 0.41598756411
-                    rm = 0.12
+                model = lib_mepi.polcal_model(ms_cal.band)
+                I, alpha, reffreq = model['I'], model['alpha'], model['reffreq']
+                polfrac, polangle, rm = model['polfrac'], model['polangle'], model['rm']
+                log.info(f'-- setting {ms_cal.band}-band model for polarisation calibrator {cal}: {model}')
+               # include ionospheric RM from spinifex - TODO only implemented for 3C286
+                if cfg.get('iono_rm', False): # do this if iono_rm is provided, otherwise False
+                    # loop over scans to correct RM
+                    from casatools import quanta
+                    reffreq_hz = quanta().convert(reffreq, 'Hz')['value']
+                    with lib_ms.open_table(ms_cal_file + '::SPECTRAL_WINDOW') as t:
+                        freqs = t.getcol('CHAN_FREQ').flatten()
+                    iono = lib_mepi.ionosphere_rm_scans(ms_cal_file, cal, cfg.get('iono_dir'))
+                    with open(os.path.join(cfg['path_sols'], f'{cal}_iono_rm.json'), 'w') as fh:  # used by pol_check
+                        json.dump(iono, fh)
+                    for scan, rm_iono in iono.items():
+                        pa = lib_mepi.add_faraday_to_polangle(polangle, reffreq_hz, rm_iono, freqs)
+                        casa.setjy(vis=ms_cal_file, field=cal, scan=str(scan), selectdata=True, usescratch=True,
+                                   standard='manual', fluxdensity=[I, 0, 0, 0], spix=alpha, reffreq=reffreq,
+                                   polindex=polfrac, polangle=pa, rotmeas=rm)
                 else:
-                    I= 14.7172
-                    alpha= [-0.4507, -0.1798, 0.0357]
-                    reffreq= '1.47GHz'
-                    polfrac= 0.098
-                    polangle = 0.575959
-                    rm=0.
-                casa.setjy(vis=ms_cal_file, field=cal, usescratch = True, standard = 'manual', \
-                        fluxdensity=[I,0,0,0], spix=alpha, reffreq=reffreq, polindex=polfrac, polangle=polangle, rotmeas=rm)
-                # TODO: add iono corruption to the model
+                    # no rm - single setjy call
+                    casa.setjy(vis=ms_cal_file, field=cal, usescratch = True, standard = 'manual', \
+                            fluxdensity=[I,0,0,0], spix=alpha, reffreq=reffreq, polindex=polfrac, polangle=polangle, rotmeas=rm)
             else:
                 print("Unknown calibrator ", cal)
                 sys.exit()
@@ -314,6 +326,19 @@ def run():
                 -no-update-model-required -weight briggs -0.2 -size 1000 1000 \
                 -scale {pixelscale}arcsec -channels-out 12 -pol IQUV -data-column CORRECTED_DATA -niter 1000000 -mgain 0.8 -join-channels \
                 -multiscale -fit-spectral-pol 3 -auto-mask 5 -auto-threshold 3 -field {PolCal_id} {ms_cal_file}')
+
+        # Check the calibrated image of the polarisation calibrator against its model (warnings only)
+        rm_iono = None
+        iono_file = os.path.join(cfg['path_sols'], f'{PolCal}_iono_rm.json')
+        if cfg.get('iono_rm', False):
+            if os.path.exists(iono_file):
+                with open(iono_file) as fh:
+                    rm_iono = float(np.mean(list(json.load(fh).values())))  # image combines all scans
+            else:
+                log.warning(f'Polcal check: {iono_file} not found, comparing without ionosphere.')
+        lib_mepi.check_polcal_image(f"{cfg['path_imgs']}/{PolCal}-selfcal", lib_mepi.polcal_model(ms_cal.band),
+                                    rm_iono=rm_iono, plotfile=f"{cfg['path_plots']}/PolCal-check.png",
+                                    txtfile=f"{cfg['path_plots']}/PolCal-check.txt")
 
     #####################################################################################
     # If the secondary is polarised we should re-do its calibration including Xf

@@ -62,7 +62,8 @@ def run():
     log.info('Splitting target avg...')
     for target in ms_tgt.find_targets():
         log.info(f"Target {target}")
-        ms_tgtavg_file = ms_tgt_file.replace('.MS', f"_{target}.MS").replace('.ms', f"_{target}.ms")
+        tname = target.replace('/', '_')  # target name for file paths (field names can contain '/')
+        ms_tgtavg_file = ms_tgt_file.replace('.MS', f"_{tname}.MS").replace('.ms', f"_{tname}.ms")
         if not os.path.exists(ms_tgtavg_file):
             casa.split(vis = ms_tgt_file, outputvis = ms_tgtavg_file, field = f"{target}", datacolumn = 'corrected',
                     width=cfg['freqbin'], timebin=cfg['timebin'])
@@ -70,3 +71,26 @@ def run():
             lib_mepi.print_flags(ms_tgtavg_file)
         else:
             log.info(f'Target {target} has already been split previously')
+
+        # correct the averaged target data for the ionospheric Faraday rotation (spinifex RM, applied with DP3)
+        if cfg.get('iono_rm_target', False):
+            with w.if_todo(f"iono_rm-{target}"):
+                with lib_ms.open_table(ms_tgtavg_file) as t:
+                    state = t.getkeyword('MEPI_IONO_RM') if 'MEPI_IONO_RM' in t.keywordnames() else None
+                if state == 'done':
+                    log.info(f"Ionospheric RM already corrected in {ms_tgtavg_file}, skipping.")
+                elif state == 'running':
+                    raise RuntimeError(f"A previous ionospheric RM correction of {ms_tgtavg_file} did not finish, so its DATA "
+                                       f"may be partly corrected: remove {ms_tgtavg_file} and rerun splittgt.")
+                else:
+                    h5_iono = os.path.join(cfg['path_sols'], f"{tname}_ionosphere_rm.h5")
+                    lib_mepi.ionosphere_rm(ms_tgtavg_file, h5_iono, cfg.get('iono_dir'))
+                    with lib_ms.open_table(ms_tgtavg_file) as t:
+                        t.putkeyword('MEPI_IONO_RM', 'running')
+                    lib_runcode.run_dp3.run(f'msin={ms_tgtavg_file} msin.datacolumn=DATA msout=. msout.datacolumn=DATA '
+                                            f'steps=[cor] cor.type=correct cor.parmdb={h5_iono} '
+                                            f'cor.correction=rotationmeasure000 cor.invert=True',
+                                            logname=f"DP3-iono-{tname}")
+                    with lib_ms.open_table(ms_tgtavg_file) as t:
+                        t.putkeyword('MEPI_IONO_RM', 'done')
+                    log.info(f"Ionospheric RM corrected in DATA of {ms_tgtavg_file}")
