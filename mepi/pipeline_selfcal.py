@@ -12,6 +12,7 @@ def run():
     for ms_tgt_file in glob.glob(os.path.join(cfg['path_ms'], os.path.basename(ms_full_file.rstrip('/').rstrip('\\')).replace('.MS', '_tgt_*.MS').replace('.ms', '_tgt_*.ms'))):
         ms_tgt = lib_ms.MS(ms_tgt_file)
         target = ms_tgt.find_targets()[0] # todo: handle multiple targets
+        tname = target.replace('/', '_')  # target name for file paths (field names can contain '/')
         w = lib_walker.Walker(f"selfcal-{target}")
         log.info(f"Found existing target MS: {ms_tgt_file} ({target})")
 
@@ -34,11 +35,11 @@ def run():
             casa.applycal(vis=ms_tgt_file, flagbackup=False, parang=True)
 
         for cc in range(10):
-            tab = {k: os.path.join(cfg['path_sols'], f"{target}-selfcal-c{cc:02d}.{v}") for k, v in basetab.items()}
+            tab = {k: os.path.join(cfg['path_sols'], f"{tname}-selfcal-c{cc:02d}.{v}") for k, v in basetab.items()}
             with w.if_todo(f"selfcal-cycle-{cc+1}"):
                 log.info(f'Self-calibration cycle {cc+1}')
                 # ok for m87 sband
-                lib_runcode.run_wsclean.run(f'-name {cfg['path_imgs']}/{target}-selfcal-c{cc}  -update-model-required -pol I \
+                lib_runcode.run_wsclean.run(f'-name {cfg['path_imgs']}/{tname}-selfcal-c{cc}  -update-model-required -pol I \
                     -reorder -parallel-reordering 5 -parallel-gridding 64 -parallel-deconvolution 1024 \
                     -size 5000 5000 -scale {pixelscale}arcsec -weight briggs -0.2  \
                     -niter 1000000 -mgain 0.8 \
@@ -48,24 +49,24 @@ def run():
                 
                 if cc == 1 or cc == 3:
                     log.info(f'Flagging data for self-calibration cycle {cc+1}')
-                    lib_runcode.run_shadems.run(f"-x FREQ -y CORRECTED_DATA:amp --corr XX,YY --png '{cfg['path_plots']}/{target}-c{cc}.png' {ms_tgt_file}")
+                    lib_runcode.run_shadems.run(f"-x FREQ -y CORRECTED_DATA:amp --corr XX,YY --png '{cfg['path_plots']}/{tname}-c{cc}.png' {ms_tgt_file}")
                     lib_mepi.print_flags(ms_tgt_file)
                     casa.flagdata(vis=ms_tgt_file, mode="rflag", datacolumn="residual", quackinterval=0.0, timecutoff=4.0, freqcutoff=3.0, extendpols=False, flagbackup=False, outfile="",overwrite=True, extendflags=False)
                     casa.flagdata(vis=ms_tgt_file, mode='extend', datacolumn='residual', growtime=80, growfreq=80, flagbackup=False, growaround=True, flagnearfreq=True)
                     lib_mepi.print_flags(ms_tgt_file)
-                    lib_runcode.run_shadems.run(f"-x FREQ -y CORRECTED_DATA:amp --corr XX,YY --png '{cfg['path_plots']}/{target}-c{cc}-flag.png' {ms_tgt_file}")
+                    lib_runcode.run_shadems.run(f"-x FREQ -y CORRECTED_DATA:amp --corr XX,YY --png '{cfg['path_plots']}/{tname}-c{cc}-flag.png' {ms_tgt_file}")
 
                 log.info(f'Calibrating data for self-calibration cycle {cc+1}')
                 casa.gaincal(vis=ms_tgt_file, caltable=tab['K'], gaintype='K', solint='32s', refant=ref_ant, parang=False)
-                lib_runcode.run_ragavi.run(f'--table {tab["K"]} --plotname {cfg['path_plots']}/{target}-K-i{cc:02d}.png')
+                lib_runcode.run_ragavi.run(f'--table {tab["K"]} --plotname {cfg['path_plots']}/{tname}-K-i{cc:02d}.png')
                 # plotms(vis='CASA_Tables/selfcal%02i.K' %cc, coloraxis='antenna1', xaxis='time', yaxis='delay')
                 casa.gaincal(vis=ms_tgt_file, caltable=tab['Gp'],  gaintype='G', calmode='p', solint='32s', refant=ref_ant, parang=False,
                             gaintable=[tab['K']])
-                lib_runcode.run_ragavi.run(f'--table {tab["Gp"]} --yaxis phase --plotname {cfg['path_plots']}/{target}-Gp-i{cc:02d}.png')
+                lib_runcode.run_ragavi.run(f'--table {tab["Gp"]} --yaxis phase --plotname {cfg['path_plots']}/{tname}-Gp-i{cc:02d}.png')
                 # plotms(vis='CASA_Tables/selfcal%02i.Gp' %cc, coloraxis='antenna1', xaxis='time', yaxis='phase', xconnector='line')
                 casa.gaincal(vis=ms_tgt_file, caltable=tab['Ga'], gaintype='T', calmode='a', solint='128s', refant=ref_ant, solnorm=True, parang=True,
                             gaintable=[tab['K'], tab['Gp']])
-                lib_runcode.run_ragavi.run(f'--table {tab["Ga"]} --yaxis amplitude --plotname {cfg['path_plots']}/{target}-Ga-i{cc:02d}.png')
+                lib_runcode.run_ragavi.run(f'--table {tab["Ga"]} --yaxis amplitude --plotname {cfg['path_plots']}/{tname}-Ga-i{cc:02d}.png')
                 # plotms(vis='CASA_Tables/selfcal%02i.Ga' %cc, coloraxis='antenna1', xaxis='time', yaxis='amp', xconnector='line')
                 #casa.bandpass(vis=ms_tgt_file, caltable='selfcal%02i.B' %cc, combine='', solint='300s', gaintable=['selfcal%02i.G' %cc, 'selfcal%02i.K' %cc], refant='m002', parang=False)
                 casa.applycal(vis=ms_tgt_file, flagbackup=False, parang=True,
@@ -84,13 +85,13 @@ def run():
 
         # wsclean with rm
         restoring_beam = 6.0 # arcsec - this is ok for S1 band
-        lib_runcode.run_wsclean.run(f'-name {cfg['path_imgs']}/{target}-rm -no-update-model-required -pol QU '
+        lib_runcode.run_wsclean.run(f'-name {cfg['path_imgs']}/{tname}-rm -no-update-model-required -pol QU '
                 f'-reorder -parallel-reordering 5 -parallel-gridding 64 -parallel-deconvolution 1024 -baseline-averaging 12 '
                 f'-size 5000 5000 -scale 2arcsec -weight briggs -0.2 -minuv-l 80.0 -beam-size {restoring_beam} -taper-gaussian {restoring_beam}arcsec '
                 f'-niter 25000 -mgain 0.75 -nmiter 12 '
                 f'-join-channels -channels-out 125 -join-polarizations -squared-channel-joining -fit-rm {ms_tgt_file}')
         # relative I stokes for fractional Pol
-        lib_runcode.run_wsclean.run(f'-name {cfg['path_imgs']}/{target}-rm -no-update-model-required -pol I '
+        lib_runcode.run_wsclean.run(f'-name {cfg['path_imgs']}/{tname}-rm -no-update-model-required -pol I '
                 f'-reorder -parallel-reordering 5 -parallel-gridding 64 -parallel-deconvolution 1024 -baseline-averaging 12 '
                 f'-size 5000 5000 -scale 2arcsec -weight briggs -0.2 -minuv-l 80.0 -beam-size {restoring_beam} -taper-gaussian {restoring_beam}arcsec '
                 f'-niter 25000 -mgain 0.75 -nmiter 12 '

@@ -26,6 +26,15 @@ with mepi.conf as the one in this repository.
 
 # RM
 
+## Ionospheric RM
+
+Both use [spinifex](https://spinifex.readthedocs.io); `iono_dir` caches the ionospheric maps.
+
+* `iono_rm = True`: adds the ionospheric RM of each 3C286 scan to its model angle in `set_flux_model` (values in `<path_sols>/J1331+3030_iono_rm.json`, also used by `pol_check`)
+* `iono_rm_target = True`: corrects the averaged target MS in `splittgt` with DP3 (RM in `<path_sols>/<target>_ionosphere_rm.h5`)
+
+Check the spinifex values against the 3C286 angles (`pol_check`) before relying on them.
+
 ## Wsclean
 
 First see the expected parameters of the RM synthesis. The `-e` option is the same of the `-channels-out` in `wsclean`:
