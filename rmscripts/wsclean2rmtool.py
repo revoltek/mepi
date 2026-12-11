@@ -1,12 +1,13 @@
 #!/usr/bin/python3
 
 import argparse
-import re, glob, sys
+import os, re, glob, sys
 from astropy.io import fits
 import numpy as np
 from astropy import units as u
 from astropy.convolution import convolve_fft
-from radio_beam import Beam
+from radio_beam import Beam, Beams
+from radio_beam.utils import BeamError
 import matplotlib
 matplotlib.use("Agg")
 from matplotlib.figure import Figure
@@ -18,226 +19,124 @@ except ImportError:
     Regions = None
 
 class Channel:
-    def __init__(self, filename_q, filename_u, label=""):
+    """
+    The images of one frequency channel, one per Stokes parameter, e.g. {'Q': file, 'U': file}
+    (optionally 'I'), or a single image such as {'I': mfs_file}.
+    """
+    def __init__(self, files, label=""):
         self.label = label
-        self.filename_q = filename_q
-        self.filename_u = filename_u
+        self.files = files
         self.rms = None
-        with fits.open(filename_q) as hdul:
-            self.data_q = hdul[0].data
-            self.header_q = hdul[0].header.copy()
-        with fits.open(filename_u) as hdul:
-            self.data_u = hdul[0].data
-            self.header_u = hdul[0].header.copy()
-        self.frequency = self.header_q.get('CRVAL3', 0.0)
-        self.beam = (self.header_q.get('BMAJ', 0.0),
-                     self.header_q.get('BMIN', 0.0),
-                     self.header_q.get('BPA', 0.0))
-        print(f"{self.label}: Loading channel: Q={filename_q}, U={filename_u} - freq: {self.frequency*1e-6:.0e} MHz - \
-              beam: {self.beam[0]*3600:.0f}\" x {self.beam[1]*3600:.0f}\" @ {self.beam[2]:.1f}°")
+        self.data, self.header = {}, {}
+        for stokes, filename in files.items():
+            with fits.open(filename) as hdul:
+                self.data[stokes] = hdul[0].data
+                self.header[stokes] = hdul[0].header.copy()
+        ref = self.header[next(iter(files))]
+        self.frequency = ref.get('CRVAL3', 0.0)
+        self.beam = (ref.get('BMAJ', 0.0), ref.get('BMIN', 0.0), ref.get('BPA', 0.0))
+        print(f"{self.label}: Loading channel: {', '.join(f'{k}={v}' for k, v in files.items())} - "
+              f"freq: {self.frequency*1e-6:.1f} MHz - "
+              f"beam: {self.beam[0]*3600:.1f}\" x {self.beam[1]*3600:.1f}\" @ {self.beam[2]:.1f} deg")
 
     def get_rms(self, max_iter=10, sigma_clip=5.0, convergence_tol=0.01):
         """
-        Estimate the RMS noise of the data using the median absolute deviation.
-        Iteratively removes pixels above sigma_clip sigma until convergence.
-        Calculates RMS for both Q and U data and returns the average.
-        
-        Parameters:
-        -----------
-        max_iter : int
-            Maximum number of iterations (default: 10)
-        sigma_clip : float
-            Sigma threshold for clipping (default: 5.0)
-        convergence_tol : float
-            Fractional convergence tolerance for RMS change (default: 0.01 = 1%)
-        
-        Returns:
-        --------
-        rms : float
-            Average of estimated RMS noise from Q and U data
+        Estimate the RMS noise from the median absolute deviation, iteratively clipping pixels above
+        sigma_clip sigma until convergence. Returns the average of the Q and U RMS (cached).
         """
         if self.rms is not None:
-            return self.rms # cached value
-        rms_q = self._estimate_rms_single(self.data_q, max_iter, sigma_clip, convergence_tol, "Q")
-        rms_u = self._estimate_rms_single(self.data_u, max_iter, sigma_clip, convergence_tol, "U")
-        rms_avg = (rms_q + rms_u) / 2.0
-        self.rms = rms_avg
-        print(f"{self.label}: Average RMS: {rms_avg:.6e} (Q: {rms_q:.6e}, U: {rms_u:.6e})")
-        return rms_avg
-    
+            return self.rms  # cached value
+        rms_q = self._estimate_rms_single(self.data['Q'], max_iter, sigma_clip, convergence_tol, "Q")
+        rms_u = self._estimate_rms_single(self.data['U'], max_iter, sigma_clip, convergence_tol, "U")
+        self.rms = (rms_q + rms_u) / 2.0
+        print(f"{self.label}: Average RMS: {self.rms:.6e} (Q: {rms_q:.6e}, U: {rms_u:.6e})")
+        return self.rms
+
     def _estimate_rms_single(self, data, max_iter, sigma_clip, convergence_tol, stokes):
-        """
-        Helper function to estimate RMS for a single data array.
-        """
+        """Helper function to estimate the RMS of a single data array."""
+        data = data[np.isfinite(data)]
         mask = np.ones(data.shape, dtype=bool)
         rms_prev = None
-        
         for iteration in range(max_iter):
             masked_data = data[mask]
             median = np.median(masked_data)
             mad = np.median(np.abs(masked_data - median))
-            rms = 1.4826 * mad  # Convert MAD to RMS
-            
-            # Check convergence using fractional change
-            if rms_prev is not None:
-                rms_change = abs(rms - rms_prev) / rms_prev
-                if rms_change < convergence_tol:
-                    print(f"{self.label} ({stokes}): RMS converged after {iteration + 1} iterations: {rms:.6e}")
-                    break
-            
-            # Update mask: remove pixels above sigma_clip * rms
+            rms = 1.4826 * mad  # convert MAD to RMS
+            if rms_prev is not None and abs(rms - rms_prev) / rms_prev < convergence_tol:
+                print(f"{self.label} ({stokes}): RMS converged after {iteration + 1} iterations: {rms:.6e}")
+                break
             mask = np.abs(data - median) < sigma_clip * rms
             rms_prev = rms
         else:
             print(f"{self.label} ({stokes}): RMS estimation reached max iterations ({max_iter}): {rms:.6e}")
-        
         return rms
-    
+
     def convolve_to_resolution(self, target_beam):
         """
-        Convolve the Q and U images to the target beam resolution.
-        
-        Parameters:
-        -----------
-        target_beam : tuple
-            Target beam parameters (major, minor, pa) in degrees
+        Convolve all images of the channel to the target beam (major, minor, pa) in degrees.
+        Each image is convolved from its own beam, so Stokes I may have a slightly different beam than Q/U.
         """
-        
-        # Create beam objects
-        current_beam = Beam(major=self.beam[0]*u.deg, 
-                   minor=self.beam[1]*u.deg, 
-                   pa=self.beam[2]*u.deg)
-        target = Beam(major=target_beam[0]*u.deg, 
-                 minor=target_beam[1]*u.deg, 
-                 pa=target_beam[2]*u.deg)
-        
-        # Check if beams are equal
-        if current_beam == target:
-            print(f"{self.label}: Current beam already matches target beam, skipping convolution")
-            return
-        
-        # Calculate convolution kernel needed
-        try:
-            convolve_beam = target.deconvolve(current_beam)
-        except ValueError:
-            print(f"{self.label}: Target beam smaller than current beam, skipping convolution")
-            return
-        
-        # Get pixel scale from header
-        pixscale = abs(self.header_q.get('CDELT1', self.header_q.get('CD1_1', 1.0))) * u.deg
-        
-        # Create 2D Gaussian kernel
-        kernel = convolve_beam.as_kernel(pixscale)
-        
-        # Convolve Q and U data
-        
-        # Handle 4D data (squeeze out degenerate axes for convolution)
-        q_2d = np.squeeze(self.data_q)
-        u_2d = np.squeeze(self.data_u)
-        
-        print(f"{self.label}: Convolving from {current_beam.major.to(u.arcsec):.2f} x {current_beam.minor.to(u.arcsec):.2f} to {target.major.to(u.arcsec):.2f} x {target.minor.to(u.arcsec):.2f}")
-        
-        q_convolved = convolve_fft(q_2d, kernel, preserve_nan=True, allow_huge=True)
-        u_convolved = convolve_fft(u_2d, kernel, preserve_nan=True, allow_huge=True)
-        
-        # Restore original shape
-        self.data_q = q_convolved.reshape(self.data_q.shape)
-        self.data_u = u_convolved.reshape(self.data_u.shape)
-        
-        # Update beam parameters in headers
+        target = Beam(major=target_beam[0]*u.deg, minor=target_beam[1]*u.deg, pa=target_beam[2]*u.deg)
+        for stokes in self.data:
+            header = self.header[stokes]
+            current = Beam(major=header.get('BMAJ', 0.0)*u.deg, minor=header.get('BMIN', 0.0)*u.deg,
+                           pa=header.get('BPA', 0.0)*u.deg)
+            if current == target:
+                print(f"{self.label} ({stokes}): beam already matches the target beam, skipping convolution")
+                continue
+            try:
+                convolve_beam = target.deconvolve(current)
+            except (ValueError, BeamError):
+                print(f"{self.label} ({stokes}): beam {current.major.to(u.arcsec):.2f} x {current.minor.to(u.arcsec):.2f} "
+                      f"@ {current.pa.to(u.deg):.1f} does not fit inside the target beam, cannot convolve")
+                sys.exit(1)
+            pixscale = abs(header.get('CDELT1', header.get('CD1_1', 1.0))) * u.deg
+            kernel = convolve_beam.as_kernel(pixscale)
+            print(f"{self.label} ({stokes}): convolving from {current.major.to(u.arcsec):.2f} x {current.minor.to(u.arcsec):.2f} "
+                  f"to {target.major.to(u.arcsec):.2f} x {target.minor.to(u.arcsec):.2f}")
+            data_2d = np.squeeze(self.data[stokes])
+            convolved = convolve_fft(data_2d, kernel, preserve_nan=True, allow_huge=True)
+            convolved *= (target.sr / current.sr).decompose().value  # keep Jy/beam: scale to the larger beam area
+            self.data[stokes] = convolved.reshape(self.data[stokes].shape)
+            header['BMAJ'], header['BMIN'], header['BPA'] = target_beam
         self.beam = target_beam
-        for header in [self.header_q, self.header_u]:
-            header['BMAJ'] = target_beam[0]
-            header['BMIN'] = target_beam[1]
-            header['BPA'] = target_beam[2]
 
     def apply_mask(self, mask):
         """
-        Crop Q and U data to the minimum bounding box containing the masked regions.
-        Updates headers to reflect the new dimensions and coordinate system.
-        
-        Parameters:
-        -----------
-        mask : numpy.ndarray
-            Boolean mask (True for pixels to keep, False to mask out)
+        Crop all images to the bounding box of the mask (True for pixels to keep) and update the headers.
         """
-        # Find bounding box of the mask
-        rows, cols = np.where(mask)
+        rows, cols = np.where(np.squeeze(mask))  # the region mask is (1, 1, ny, nx)
         if len(rows) == 0:
             raise ValueError("Mask contains no True pixels")
-            
         min_row, max_row = rows.min(), rows.max()
         min_col, max_col = cols.min(), cols.max()
-        
-        # Extract 2D data from 4D arrays
-        data_q_2d = self.data_q[0, 0, :, :]
-        data_u_2d = self.data_u[0, 0, :, :]
-        
-        # Crop data to bounding box
-        cropped_q = data_q_2d[min_row:max_row+1, min_col:max_col+1]
-        cropped_u = data_u_2d[min_row:max_row+1, min_col:max_col+1]
-        
-        # Reshape back to 4D and update data arrays
-        self.data_q = cropped_q.reshape(1, 1, *cropped_q.shape)
-        self.data_u = cropped_u.reshape(1, 1, *cropped_u.shape)
-        
-        # Update headers to reflect new dimensions and coordinate system
+        for stokes in self.data:
+            cropped = self.data[stokes][0, 0, min_row:max_row+1, min_col:max_col+1]
+            self.data[stokes] = cropped.reshape(1, 1, *cropped.shape)
         self._update_header_for_crop(min_row, max_row, min_col, max_col, mask)
-        
-        print(f"{self.label}: Cropped to bounding box [{min_row}:{max_row+1}, {min_col}:{max_col+1}] - new shape: {cropped_q.shape}")
-        
+        print(f"{self.label}: Cropped to bounding box [{min_row}:{max_row+1}, {min_col}:{max_col+1}] - "
+              f"new shape: {cropped.shape}")
+
     def _update_header_for_crop(self, min_row, max_row, min_col, max_col, original_mask):
-        """
-        Update FITS headers for cropped data, adjusting dimensions and coordinate system.
-        
-        Parameters:
-        -----------
-        min_row, max_row : int
-            Row bounds of the crop region
-        min_col, max_col : int
-            Column bounds of the crop region
-        original_mask : numpy.ndarray
-            Original boolean mask that was applied
-        """
-        # Calculate new dimensions
-        new_naxis1 = max_col - min_col + 1  # X-axis (columns)
-        new_naxis2 = max_row - min_row + 1  # Y-axis (rows)
-        
-        # Update both headers
-        for header in [self.header_q, self.header_u]:
-            # Update image dimensions
-            header['NAXIS1'] = new_naxis1
-            header['NAXIS2'] = new_naxis2
-            
-            # Update coordinate reference pixels
-            # CRPIX values are 1-indexed in FITS
+        """Update the FITS headers of all images for the crop (dimensions and reference pixels)."""
+        for header in self.header.values():
+            header['NAXIS1'] = max_col - min_col + 1
+            header['NAXIS2'] = max_row - min_row + 1
             if 'CRPIX1' in header:
                 header['CRPIX1'] = header['CRPIX1'] - min_col
             if 'CRPIX2' in header:
                 header['CRPIX2'] = header['CRPIX2'] - min_row
-                
-            # Add history about cropping
             header['HISTORY'] = 'Data cropped using DS9 region file'
             header['HISTORY'] = f'Cropped to [{min_row}:{max_row+1}, {min_col}:{max_col+1}]'
             header['HISTORY'] = f'Original mask had {np.sum(original_mask)} selected pixels'
             header['CROPPED'] = (True, 'Data has been cropped to bounding box')
-            
-            # Remove or update statistics keywords if they exist
-            if 'DATAMIN' in header:
-                del header['DATAMIN']
-            if 'DATAMAX' in header:
-                del header['DATAMAX']
+            for key in ('DATAMIN', 'DATAMAX'):
+                if key in header:
+                    del header[key]
 
     def is_all_nan(self):
-        """
-        Check if all pixels in the data are NaN.
-        
-        Returns:
-        --------
-        bool
-            True if all pixels in Q or U data are NaN, False otherwise
-        """
-        return np.isnan(self.data_q).all() or np.isnan(self.data_u).all()
+        """True if any of the images is entirely NaN."""
+        return any(np.isnan(d).all() for d in self.data.values())
 
 def parse_ds9_regions(region_file, wcs):
     """
@@ -348,136 +247,136 @@ def plot_outlier_histogram(values, threshold, title, xlabel, filename):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Organize WSClean Stokes Q and U images, optionally normalize by Stokes I"
+        description="Organize WSClean Stokes Q and U channel images into cubes for RM-Tools, optionally with Stokes I"
     )
     parser.add_argument("name_qu", type=str, help="Base name for Q/U files (e.g., 'img/test')")
-    #parser.add_argument("--name-i", "-i", help="Name for Stokes I files (e.g. 'img/testI')")
+    parser.add_argument("--name-i", "-i", default="",
+                        help="Base name of a separate WSClean Stokes I run with the same -channels-out (e.g. 'img/testI'): "
+                             "writes a Stokes I cube of the same channels and the MFS image, convolved and cropped like Q/U")
     parser.add_argument("--output", "-o", default="", help="Base name for output files or use StokesQ.fits and StokesU.fits")
     parser.add_argument("--freq-file", "-f", default="", help="Output file for frequency list")
     parser.add_argument("--noise-file", "-n", default="", help="Estimate noise per channel and create noise files")
-    parser.add_argument("--convolve", "-c", action="store_true", help="Convolve Q/U images to minimum resolution before stacking")
+    parser.add_argument("--convolve", "-c", action="store_true", help="Convolve the images to the largest beam of the remaining channels (after --flag-beam)")
     parser.add_argument("--flag", type=float, default=0, help="Flag channels with noise above this threshold (in sigma) - default:0 (no flagging)")
     parser.add_argument("--flag-beam", type=float, default=0, help="Flag channels with beam major axis outliers above this threshold (in sigma) - default:0 (no flagging)")
-    parser.add_argument("--mask-reg", type=str, default="", help="DS9 region file to mask the data")
+    parser.add_argument("--mask-reg", type=str, default="", help="DS9 region file: crop the data to the bounding box of its regions")
 
     args = parser.parse_args()
-    
-    if args.output != "":
-        output_q = args.output + "_StokesQ.fits"
-        output_u = args.output + "_StokesU.fits"
-    else:     
-        output_q = "StokesQ.fits"
-        output_u = "StokesU.fits"
 
-    # Collect and move Q files
-    pattern_q = re.compile(f"{re.escape(args.name_qu)}-(\d+)-Q-image\.fits")
+    prefix = args.output + "_" if args.output != "" else ""
+    output_q, output_u = prefix + "StokesQ.fits", prefix + "StokesU.fits"
+    output_i, output_i_mfs = prefix + "StokesI.fits", prefix + "StokesI_MFS.fits"
+
+    # Collect the Q/U (and I) files of each channel
+    pattern_q = re.compile(f"{re.escape(args.name_qu)}-(\\d+)-Q-image\\.fits")
     channels = []
     for filename in sorted(glob.glob(f"{args.name_qu}*.fits")):
         match_q = pattern_q.match(filename)
         if match_q:
-            filename_q = filename
-            filename_u = re.sub(r"-Q-image\.fits$", "-U-image.fits", filename)
-            ch = Channel(filename_q, filename_u, label=filename)
+            files = {'Q': filename, 'U': re.sub(r"-Q-image\.fits$", "-U-image.fits", filename)}
+            if args.name_i:
+                files['I'] = f"{args.name_i}-{match_q.group(1)}-image.fits"
+                if not os.path.exists(files['I']):
+                    print(f"Stokes I image {files['I']} not found (the Stokes I run needs the same -channels-out)")
+                    sys.exit(1)
+            ch = Channel(files, label=filename)
             if ch.is_all_nan():
                 print(f"{filename}: All pixels are NaN, skipping this channel")
             else:
                 channels.append(ch)
-     
+
     if len(channels) == 0:
         print("No Q/U files found matching the pattern.")
         sys.exit(1)
 
-    if args.convolve:
-        target_beam = max([ch.beam for ch in channels], key=lambda b: b[0])  # Max major axis
-        print(f"Convolving channels to common resolution ({target_beam[0]*3600:.2e} arcsec)")
-        for channel in channels:
-            channel.convolve_to_resolution(target_beam)
+    mfs_i = None
+    if args.name_i:
+        mfs_file = f"{args.name_i}-MFS-image.fits"
+        if os.path.exists(mfs_file):
+            mfs_i = Channel({'I': mfs_file}, label=mfs_file)
+        else:
+            print(f"Warning: {mfs_file} not found, no Stokes I MFS image written")
 
-    if args.noise_file or args.flag > 0:
-        print("Estimating noise per channel...")
-        noises = [ ch.get_rms() for ch in channels ]
-
-        if args.flag > 0:
-            mean_noise = np.mean(noises)
-            std_noise = np.std(noises)
-            threshold = mean_noise + args.flag * std_noise
-            print(f"Flagging channels with noise above {threshold:.6e} (mean: {mean_noise:.6e}, std: {std_noise:.6e})")
-                        
-            flagged_indices = []
-            for i, noise in enumerate(noises):
-                if noise > threshold:
-                    print(f"Flagging channel {i} with noise {noise:.6e}")
-                    flagged_indices.append(i)
-            
-            # Plot histogram of noise values
-            plot_outlier_histogram(noises, threshold, 
-                                 'Channel Noise Distribution', 
-                                 'RMS Noise', 
-                                 'noise_outliers.png')
-
-            # Remove flagged channels in reverse order to preserve indices
-            for i in reversed(flagged_indices):
-                channels.pop(i)
-
+    # Flag beam outliers first, on the native beams, so that they cannot set the common resolution
     if args.flag_beam > 0:
         print("Flagging channels with beam major axis outliers...")
-        beam_majors = [ch.beam[0] for ch in channels]  # Major axis sizes
-        mean_beam = np.mean(beam_majors)
-        std_beam = np.std(beam_majors)
+        beam_majors = [ch.beam[0] for ch in channels]
+        mean_beam, std_beam = np.mean(beam_majors), np.std(beam_majors)
         threshold_beam = mean_beam + args.flag_beam * std_beam
         print(f"Flagging channels with beam major axis above {threshold_beam:.6e} (mean: {mean_beam:.6e}, std: {std_beam:.6e})")
-        
-        flagged_beam_indices = []
-        for i, beam_major in enumerate(beam_majors):
-            if beam_major > threshold_beam:
-                print(f"Flagging channel {i} with beam major axis {beam_major:.6e}")
-                flagged_beam_indices.append(i)
-
-        # Plot histogram of beam major axis values
-        plot_outlier_histogram(beam_majors, threshold_beam, 
-                             'Beam Major Axis Distribution', 
-                             'Major Axis Size (degrees)', 
-                             'beam_outliers.png')
-        
-        # Remove flagged channels in reverse order to preserve indices
+        flagged_beam_indices = [i for i, b in enumerate(beam_majors) if b > threshold_beam]
+        for i in flagged_beam_indices:
+            print(f"Flagging channel {i} with beam major axis {beam_majors[i]:.6e}")
+        plot_outlier_histogram(beam_majors, threshold_beam, 'Beam Major Axis Distribution',
+                               'Major Axis Size (degrees)', 'beam_outliers.png')
         for i in reversed(flagged_beam_indices):
             channels.pop(i)
 
-    print("Creating Stokes Q and U cubes...")
-    
-    # Apply masking if region file is provided
+    if args.convolve:
+        # smallest beam that contains the beams of all remaining channels (and of the Stokes I MFS image)
+        beams = [ch.beam for ch in channels] + ([mfs_i.beam] if mfs_i is not None else [])
+        common = Beams(major=[b[0] for b in beams]*u.deg, minor=[b[1] for b in beams]*u.deg,
+                       pa=[b[2] for b in beams]*u.deg).common_beam()
+        # pad by a 1.5-pixel Gaussian: otherwise the kernel for the beams that define the common beam is narrower
+        # than a pixel, is badly sampled, and those channels are barely convolved (flux errors of tens of percent)
+        pixscale = abs(channels[0].header['Q'].get('CDELT2', 0.0)) * u.deg
+        common = common.convolve(Beam(major=1.5*pixscale, minor=1.5*pixscale, pa=0*u.deg))
+        target_beam = (common.major.to(u.deg).value, common.minor.to(u.deg).value, common.pa.to(u.deg).value)
+        print(f"Convolving channels to common resolution ({target_beam[0]*3600:.2f} x {target_beam[1]*3600:.2f} arcsec "
+              f"@ {target_beam[2]:.1f} deg)")
+        for channel in channels:
+            channel.convolve_to_resolution(target_beam)
+        if mfs_i is not None:
+            mfs_i.convolve_to_resolution(target_beam)
+
+    if args.noise_file or args.flag > 0:
+        print("Estimating noise per channel...")
+        noises = [ch.get_rms() for ch in channels]
+
+        if args.flag > 0:
+            mean_noise, std_noise = np.mean(noises), np.std(noises)
+            threshold = mean_noise + args.flag * std_noise
+            print(f"Flagging channels with noise above {threshold:.6e} (mean: {mean_noise:.6e}, std: {std_noise:.6e})")
+            flagged_indices = [i for i, noise in enumerate(noises) if noise > threshold]
+            for i in flagged_indices:
+                print(f"Flagging channel {i} with noise {noises[i]:.6e}")
+            plot_outlier_histogram(noises, threshold, 'Channel Noise Distribution', 'RMS Noise', 'noise_outliers.png')
+            for i in reversed(flagged_indices):
+                channels.pop(i)
+
+    print("Creating cubes...")
+
+    # Crop to the region file, if given
     if args.mask_reg:
         print(f"Applying mask from DS9 region file: {args.mask_reg}")
-        
-        # Create WCS from the first channel header
-        wcs = WCS(channels[0].header_q, naxis=2)
-        
-        # Parse the DS9 region file
+        wcs = WCS(channels[0].header['Q'], naxis=2)
         try:
             mask = parse_ds9_regions(args.mask_reg, wcs)
             print(f"Mask created with {np.sum(mask)} pixels selected out of {mask.size} total pixels")
-            
-            # Apply mask to all channels using their apply_mask method
             for channel in channels:
                 channel.apply_mask(mask)
-            
+            if mfs_i is not None:
+                mfs_i.apply_mask(mask)
         except Exception as e:
             print(f"Error processing region file: {e}")
-            print("Proceeding without masking...")
-    
-    # Create cubes with (potentially masked) data
-    create_cube([channel.data_q for channel in channels], output_q, channels[0].header_q)
-    create_cube([channel.data_u for channel in channels], output_u, channels[0].header_u)
-    
+            sys.exit(1)
+
+    create_cube([channel.data['Q'] for channel in channels], output_q, channels[0].header['Q'])
+    create_cube([channel.data['U'] for channel in channels], output_u, channels[0].header['U'])
+    if args.name_i:
+        create_cube([channel.data['I'] for channel in channels], output_i, channels[0].header['I'])
+        if mfs_i is not None:
+            fits.writeto(output_i_mfs, mfs_i.data['I'], header=mfs_i.header['I'], overwrite=True)
+            print(f"Created Stokes I MFS image: {output_i_mfs}")
+
     if args.noise_file:
         print(f"Writing noise values to {args.noise_file}")
-        noises = [ ch.get_rms() for ch in channels ]
+        noises = [ch.get_rms() for ch in channels]
         np.savetxt(args.noise_file, noises, delimiter="")
 
     if args.freq_file:
         print(f"Writing frequency list to {args.freq_file}")
-        freqs = [ ch.frequency for ch in channels ]
-        np.savetxt(args.freq_file, freqs, delimiter="")
+        np.savetxt(args.freq_file, [ch.frequency for ch in channels], delimiter="")
 
     print("\nDone!")
 

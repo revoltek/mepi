@@ -8,7 +8,8 @@ log = lib_log.log
 
 # this is missing in casatools.table, so we wrap it in a context manager to ensure proper closing
 @contextmanager
-def open_table(path, readonly=False):
+def open_table(path, readonly=True):
+    """Open a CASA table, read-only by default: pass readonly=False only to write to it."""
     tb = tbtool()
     tb.open(path, nomodify=readonly)
     try:

@@ -85,12 +85,12 @@ def run():
                 else:
                     h5_iono = os.path.join(cfg['path_sols'], f"{tname}_ionosphere_rm.h5")
                     lib_mepi.ionosphere_rm(ms_tgtavg_file, h5_iono, cfg.get('iono_dir'))
-                    with lib_ms.open_table(ms_tgtavg_file) as t:
+                    with lib_ms.open_table(ms_tgtavg_file, readonly=False) as t:
                         t.putkeyword('MEPI_IONO_RM', 'running')
                     lib_runcode.run_dp3.run(f'msin={ms_tgtavg_file} msin.datacolumn=DATA msout=. msout.datacolumn=DATA '
                                             f'steps=[cor] cor.type=correct cor.parmdb={h5_iono} '
                                             f'cor.correction=rotationmeasure000 cor.invert=True',
                                             logname=f"DP3-iono-{tname}")
-                    with lib_ms.open_table(ms_tgtavg_file) as t:
+                    with lib_ms.open_table(ms_tgtavg_file, readonly=False) as t:
                         t.putkeyword('MEPI_IONO_RM', 'done')
                     log.info(f"Ionospheric RM corrected in DATA of {ms_tgtavg_file}")

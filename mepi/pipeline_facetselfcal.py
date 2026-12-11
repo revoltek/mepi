@@ -33,38 +33,19 @@ def run():
             casa.split(vis=ms_tgt_file, outputvis=ms_fsc_file, datacolumn='corrected')
 
         with w.if_todo("facetselfcal"):
-            imsize             = cfg.get('facetselfcal_imsize', 12000)
-            channelsout        = cfg.get('facetselfcal_channelsout', 8)
-            niter              = cfg.get('facetselfcal_niter', 45000)
-            stop               = cfg.get('facetselfcal_stop', 10)
-            parallelgridding   = cfg.get('facetselfcal_parallelgridding', 2)
-            solint_list        = cfg.get('facetselfcal_solint_list', "['1min','0.5min','0.5min']")
-            soltype_list       = cfg.get('facetselfcal_soltype_list', "['scalarphase','scalarphase','scalarcomplexgain']")
-            soltypecycles_list = cfg.get('facetselfcal_soltypecycles_list', '[0,0,2]')
-            smoothness_list    = cfg.get('facetselfcal_smoothnessconstraint_list', '[100.]')
-            aoflagger_strategy = os.path.join(cfg['mepi_dir'], 'parsets/aoflagger_StokesQUV.lua')
-
-            parms  = f'-i complex --forwidefield --noarchive'
-            parms += f' --fitspectralpol=7'
-            parms += f' --solint-list="{solint_list}"'
-            parms += f' --soltype-list="{soltype_list}"'
-            parms += f' --soltypecycles-list={soltypecycles_list}'
-            parms += f' --smoothnessconstraint-list={smoothness_list}'
-            parms += f' --imsize={imsize} --channelsout={channelsout}'
-            parms += f' --niter={niter} --stop={stop}'
-            parms += f' --multiscale --multiscale-start=0'
-            parms += f' --useaoflagger --aoflagger-strategy={aoflagger_strategy}'
-            parms += f' --parallelgridding={parallelgridding}'
-            if cfg.get('facetselfcal_msinnchan') is not None:
-                parms += f' --msinnchan={cfg["facetselfcal_msinnchan"]}'
-            if cfg.get('facetselfcal_msinstartchan') is not None:
-                parms += f' --msinstartchan={cfg["facetselfcal_msinstartchan"]}'
-            if cfg.get('facetselfcal_avgfreqstep') is not None:
-                parms += f' --avgfreqstep={cfg["facetselfcal_avgfreqstep"]}'
+            # facetselfcal's own MeerKAT defaults (--auto); image names are taken from the target
+            parms = f'-i {tname} --auto'
+            # settings that can be changed in the config: --auto keeps a value given on the command line
+            for key in ('imsize', 'channelsout', 'fitspectralpol', 'niter', 'stop', 'parallelgridding', 'avgfreqstep'):
+                if cfg.get(f'facetselfcal_{key}') is not None:
+                    parms += f' --{key}={cfg[f"facetselfcal_{key}"]}'
+            # --auto always sets these itself for MeerKAT, so a config value would be silently ignored
+            for key in ('solint_list', 'soltype_list', 'soltypecycles_list', 'smoothnessconstraint_list',
+                        'msinnchan', 'msinstartchan'):
+                if cfg.get(f'facetselfcal_{key}') is not None:
+                    log.warning(f"facetselfcal_{key} is ignored: facetselfcal --auto sets it for MeerKAT")
+            if cfg.get('facetselfcal_extra'):  # any further facetselfcal options, e.g. '--uvmin=1500'
+                parms += f" {cfg['facetselfcal_extra']}"
             parms += f' {ms_fsc_file}'
 
             lib_runcode.run_facetselfcal.run(parms, logname=f"facetselfcal-{tname}", cwd=facetselfcal_dir)
-
-        # run facetselfcal as an external call (use absolute path)
-        # facetselfcal -i complex --forwidefield --noarchive --fitspectralpol=9 --solint-list="['1min','0.5min','0.5min']" --soltype-list="['scalarphase','scalarphase','scalarcomplexgain']" --soltypecycles-list=[0,0,2] --smoothnessconstraint-list=[100.] --imsize=12000 --channelsout=12 --niter=45000 --stop=10 --multiscale --useaoflagger --aoflagger-strategy=default_StokesQUV.lua --multiscale-start=0 --parallelgridding=2 --msinnchan=3576 --msinstartchan=80 --avgfreqstep=2 /iranet/groups/ulu/t.pasini/MeerKAT/pilot/NGC_paper/NGC3411/LBAND/polarisation/uncalibrated/backup/target_avg.ms/
-
