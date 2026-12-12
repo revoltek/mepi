@@ -35,6 +35,10 @@ Both use [spinifex](https://spinifex.readthedocs.io); `iono_dir` caches the iono
 
 Check the spinifex values against the 3C286 angles (`pol_check`) before relying on them.
 
+## Final products
+
+The `finalproducts` step (after `facetselfcal`) applies the last facetselfcal solutions and makes, per target, in `<path_imgs>/<target>_final/`: `full` (I+QU, robust 0), `taper20` (I+QU, robust 0, 20" taper) and `hires` (I, robust -1). For `full` and `taper20` it also runs the RM synthesis chain below (crop box, noise estimate and 6 sigma blanking included). If facetselfcal ran with `facetselfcal_dde = True` (direction-dependent, for fields with several bright sources; can be set per target), the images use the facets and solutions of its last cycle instead. Settings: `finalproducts_*` in `mepi.conf`.
+
 ## Wsclean
 
 First see the expected parameters of the RM synthesis. The `-e` option is the same of the `-channels-out` in `wsclean`:

@@ -37,6 +37,16 @@ class Run_command():
         elif type == 'dp3':
             self.command = 'DP3'
             self.logname = 'DP3'
+        # RM synthesis (RM-Tools and mepi's rmscripts, run with the python that runs mepi)
+        elif type in ('rmsynth3d', 'rmclean3d'):
+            self.command = type
+            self.logname = type
+        elif type == 'rmpeakfit':
+            self.command = 'rmtools_peakfitcube'
+            self.logname = 'rmtools_peakfitcube'
+        elif type in ('wsclean2rmtool', 'clipmap', 'fractpol'):
+            self.command = f"{sys.executable} {os.path.join(cfg['mepi_dir'], 'rmscripts', type + '.py')}"
+            self.logname = type
 
     def run(self, params, logname=None, cwd=None):
         """
@@ -88,6 +98,12 @@ run_ragavi = Run_command('ragavi')
 run_crystalball = Run_command('crystalball')
 run_dp3 = Run_command('dp3')
 run_facetselfcal = Run_command('facetselfcal')
+run_rmsynth3d = Run_command('rmsynth3d')
+run_rmclean3d = Run_command('rmclean3d')
+run_rmpeakfit = Run_command('rmpeakfit')
+run_wsclean2rmtool = Run_command('wsclean2rmtool')
+run_clipmap = Run_command('clipmap')
+run_fractpol = Run_command('fractpol')
 
 # some parsets
 aoflagger_strategy1 = os.path.join(cfg['mepi_dir'], 'parsets/aoflagger_StokesI.lua')

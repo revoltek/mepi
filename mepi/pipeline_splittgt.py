@@ -21,7 +21,8 @@ def run():
     if not os.path.exists(ms_tgt_file):
         log.info('Splitting target...')
         spw_selection = ms_full.get_spw_noedges() # select all channels but the first and last 5%
-        casa.split(vis = ms_full_file, outputvis = ms_tgt_file, field = f"{Targets}", datacolumn = 'data', spw = spw_selection)
+        casa.split(vis=ms_full_file, outputvis=ms_tgt_file, field=','.join(f'"{t}"' for t in ms_full.find_targets()),
+                   datacolumn='data', spw=spw_selection)
         log.info(f'Target split and saved in {ms_tgt_file}')
     else:
         log.info('Target has already been split previously')
@@ -65,7 +66,7 @@ def run():
         tname = target.replace('/', '_')  # target name for file paths (field names can contain '/')
         ms_tgtavg_file = ms_tgt_file.replace('.MS', f"_{tname}.MS").replace('.ms', f"_{tname}.ms")
         if not os.path.exists(ms_tgtavg_file):
-            casa.split(vis = ms_tgt_file, outputvis = ms_tgtavg_file, field = f"{target}", datacolumn = 'corrected',
+            casa.split(vis=ms_tgt_file, outputvis=ms_tgtavg_file, field=f'"{target}"', datacolumn='corrected',
                     width=cfg['freqbin'], timebin=cfg['timebin'])
             log.info(f'Target split and saved in {ms_tgtavg_file}')
             lib_mepi.print_flags(ms_tgtavg_file)

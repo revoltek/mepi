@@ -58,6 +58,14 @@ def setup_cfg(config_file):
     return cfg.setup_cfg(config_file)
 
 
+def target_value(key, target, default=None):
+    """Config value that can be set per target: a dict {target: value} (default for targets not in it) or one value for all."""
+    value = cfg.get(key, default)
+    if isinstance(value, dict):
+        return value.get(target, default)
+    return value
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="mepi",

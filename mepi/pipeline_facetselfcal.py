@@ -35,6 +35,11 @@ def run():
         with w.if_todo("facetselfcal"):
             # facetselfcal's own MeerKAT defaults (--auto); image names are taken from the target
             parms = f'-i {tname} --auto'
+            # direction-dependent calibration (facets), e.g. for fields with several bright sources
+            if lib_cfg.target_value('facetselfcal_dde', tname, False):
+                parms += ' --DDE'
+                if cfg.get('facetselfcal_imsize') is None:  # --auto sets the image size only without --DDE
+                    parms += ' --imsize=12000'
             # settings that can be changed in the config: --auto keeps a value given on the command line
             for key in ('imsize', 'channelsout', 'fitspectralpol', 'niter', 'stop', 'parallelgridding', 'avgfreqstep'):
                 if cfg.get(f'facetselfcal_{key}') is not None:

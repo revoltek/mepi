@@ -27,6 +27,12 @@ def run():
         log.error("Could not find all calibrators in the MS.")
         sys.exit(1)
 
+    # calibrator images in their own folders: <path_imgs>/<calibrator>_crosscal/
+    img_dir_phasecal = os.path.join(cfg['path_imgs'], f"{PhaseCal.replace('/', '_')}_crosscal")
+    img_dir_polcal = os.path.join(cfg['path_imgs'], f"{PolCal.replace('/', '_')}_crosscal")
+    for d in (img_dir_phasecal, img_dir_polcal):
+        os.makedirs(d, exist_ok=True)
+
     ###########################
     # Split the calibrators
     if not os.path.exists(ms_cal_file):
@@ -166,15 +172,16 @@ def run():
             lib_runcode.run_ragavi.run(f'--table {tab["B"]} --plotname {cfg['path_plots']}/cal_BP-B-cc{cc}.png')
             # plotms(vis=tab['B'], coloraxis='antenna1', xaxis='freq', yaxis='amp')
             # plotms(vis=tab['B'], coloraxis='antenna1', xaxis='freq', yaxis='phase')
-            casa.gaincal(vis=ms_cal_file, field=BandPassCal, caltable=tab['Ga'], gaintype='G', calmode='a', 
-                        gaintable=[tab['B'],tab['K']], interp=['linear,linearflag'], refant=ref_ant)
-            lib_runcode.run_ragavi.run(f'--table {tab["Ga"]} --yaxis amplitude --plotname {cfg['path_plots']}/cal_BP-Ga-cc{cc}.png')
-            # plotms(vis=tab['Ga'], coloraxis='antenna1', xaxis='time', yaxis='amp', xconnector='line')
-            casa.gaincal(vis=ms_cal_file, field=BandPassCal, caltable=tab['Gp'], gaintype='G', calmode='p', 
+            # phases first (32 s), then amplitudes per scan with these phases applied: without Gp, phase wander
+            # within the scan decorrelates the solint=inf average and biases |Ga| low (flux scale up to ~8% high)
+            casa.gaincal(vis=ms_cal_file, field=BandPassCal, caltable=tab['Gp'], gaintype='G', calmode='p',
                         gaintable=[tab['B'],tab['K']], interp=['linear,linearflag'], refant=ref_ant, solint='32s')
             lib_runcode.run_ragavi.run(f'--table {tab["Gp"]} --yaxis phase --plotname {cfg['path_plots']}/cal_BP-Gp-cc{cc}.png')
             # plotms(vis=tab['Gp'], coloraxis='antenna1', xaxis='time', yaxis='phase', xconnector='line')
-
+            casa.gaincal(vis=ms_cal_file, field=BandPassCal, caltable=tab['Ga'], gaintype='G', calmode='a',
+                        gaintable=[tab['B'],tab['K'],tab['Gp']], interp=['linear,linearflag','linear,linearflag','linear,linearflag'], refant=ref_ant)
+            lib_runcode.run_ragavi.run(f'--table {tab["Ga"]} --yaxis amplitude --plotname {cfg['path_plots']}/cal_BP-Ga-cc{cc}.png')
+            # plotms(vis=tab['Ga'], coloraxis='antenna1', xaxis='time', yaxis='amp', xconnector='line')
             if cc == 0:
                 casa.applycal(vis=ms_cal_file, interp=['linear,linearflag', 'nearest', 'nearest'], flagbackup=False, 
                             gaintable=[tab['B'],tab['K'],tab['Gp'],tab['Ga']]) # apply to all fields for better rfi flagging
@@ -263,7 +270,7 @@ def run():
                 casa.applycal(vis=ms_cal_file, field=PhaseCal, parang=True, flagbackup=False, interp=['linear,linearflag','linear,linearflag'], \
                             gaintable=[tab['B'], tab['Df'], tab['Ga'], tab['Ksec'], tab['Gpsec'], tab['Tsec']])
                 # HE: added -no-reorder below, as otherwise WSClean seemed to set to zero the MODEL_DATA of all fields (including polcal) - this will be fixed in WSClean 3.9, then we can move to -reorder again.
-                lib_runcode.run_wsclean.run(f'-name {cfg['path_imgs']}/{PhaseCal}-selfcal -no-reorder -parallel-deconvolution 1024 -parallel-gridding 64 \
+                lib_runcode.run_wsclean.run(f'-name {img_dir_phasecal}/{PhaseCal}-selfcal -no-reorder -parallel-deconvolution 1024 -parallel-gridding 64 \
                         -update-model-required -weight briggs -0.2 -size 8000 8000 \
                         -scale {pixelscale}arcsec -channels-out 12 -pol I -data-column CORRECTED_DATA -niter 1000000 -mgain 0.8 -join-channels \
                         -fit-spectral-pol 3 -deconvolution-channels 3 -auto-mask 5 -auto-threshold 3 -field {PhaseCal_id} {ms_cal_file}')
@@ -323,7 +330,7 @@ def run():
         lib_runcode.run_shadems.run(f"-x FREQ -y CORRECTED_DATA:amp --field {PolCal} --corr XY,YX --png '{cfg['path_plots']}/PolCal-cross-postXf.png' {ms_cal_file}") # check if the amp are reduced and no big waves/spikes should be there
 
         # test image of the polcal - no update model!
-        lib_runcode.run_wsclean.run(f'-name {cfg['path_imgs']}/{PolCal}-selfcal -reorder -parallel-deconvolution 512 -parallel-gridding 64 \
+        lib_runcode.run_wsclean.run(f'-name {img_dir_polcal}/{PolCal}-selfcal -reorder -parallel-deconvolution 512 -parallel-gridding 64 \
                 -no-update-model-required -weight briggs -0.2 -size 1000 1000 \
                 -scale {pixelscale}arcsec -channels-out 12 -pol IQUV -data-column CORRECTED_DATA -niter 1000000 -mgain 0.8 -join-channels \
                 -multiscale -fit-spectral-pol 3 -auto-mask 5 -auto-threshold 3 -field {PolCal_id} {ms_cal_file}')
@@ -337,7 +344,7 @@ def run():
                     rm_iono = float(np.mean(list(json.load(fh).values())))  # image combines all scans
             else:
                 log.warning(f'Polcal check: {iono_file} not found, comparing without ionosphere.')
-        lib_mepi.check_polcal_image(f"{cfg['path_imgs']}/{PolCal}-selfcal", lib_mepi.polcal_model(ms_cal.band),
+        lib_mepi.check_polcal_image(f"{img_dir_polcal}/{PolCal}-selfcal", lib_mepi.polcal_model(ms_cal.band),
                                     rm_iono=rm_iono, plotfile=f"{cfg['path_plots']}/PolCal-check.png",
                                     txtfile=f"{cfg['path_plots']}/PolCal-check.txt")
 
