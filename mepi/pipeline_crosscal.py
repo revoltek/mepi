@@ -93,6 +93,12 @@ def run():
             casa.flagdata(vis=ms_cal_file, flagbackup=False, mode='manual', spw='*:856~880MHz, *:1658~1800MHz, *:1419.8~1421.3MHz') # suggested by SARAO for Lband
         elif ms_cal.band == "S1": 
             casa.flagdata(vis=ms_cal_file, flagbackup=False, mode='manual', spw='*:2150~2161MHz, *:2312~2324MHz, *:2198~2203MHz, *:2251.5~2253.5MHz, *:2361~2366MHz, *:2491.5~2492.5MHz') # resonances+RFI S1 band
+        elif ms_cal.band == "S3":
+            casa.flagdata(vis=ms_cal_file, flagbackup=False, mode='manual', spw='*:2405~2462MHz, *:2480.1~2501.2MHz, *:2623~2627MHz, *:3222~3282MHz')  # resonances+RFI S4 band
+        elif ms_cal.band == "S4":
+            casa.flagdata(vis=ms_cal_file, flagbackup=False, mode='manual', spw='*:2623~2627MHz, *:3222~3282MHz, *:3395~3410MHz')  # resonances+RFI S4 band
+
+
         else:
             log.warning(f"No specific flagging range defined for band {ms_cal.band}, only generic flags applied.")
 
@@ -336,6 +342,10 @@ def run():
                 -no-update-model-required -weight briggs -0.2 -size 1000 1000 \
                 -scale {pixelscale}arcsec -channels-out 12 -pol IQUV -data-column CORRECTED_DATA -niter 1000000 -mgain 0.8 -join-channels \
                 -multiscale -fit-spectral-pol 3 -auto-mask 5 -auto-threshold 3 -field {PolCal_id} {ms_cal_file}')
+
+        # Check the calibrated image of the polarisation calibrator against its model, rotated by the RM used for Xf (warnings only)
+        lib_mepi.check_polcal_image(f"{cfg['path_imgs']}/{PolCal}-selfcal", PolCal, rm_iono=rm_iono,
+                                    plotfile=f"{cfg['path_plots']}/PolCal-check.png", txtfile=f"{cfg['path_plots']}/PolCal-check.txt")
 
     #####################################################################################
     # If the secondary is polarised we should re-do its calibration including Xf

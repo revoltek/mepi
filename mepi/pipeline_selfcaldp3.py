@@ -17,6 +17,7 @@ def run():
     for ms_tgt_file in glob.glob(os.path.join(cfg['path_ms'], os.path.basename(ms_full_file.rstrip('/').rstrip('\\')).replace('.MS', '_tgt_*.MS').replace('.ms', '_tgt_*.ms'))):
         ms_tgt = lib_ms.MS(ms_tgt_file)
         target = ms_tgt.find_targets()[0] # todo: handle multiple targets
+        tname = target.replace('/', '_')  # target name for file paths (field names can contain '/')
         w = lib_walker.Walker(f"selfcal-{target}")
         log.info(f"Found existing target MS: {ms_tgt_file} ({target})")
 
@@ -49,7 +50,7 @@ def run():
         #    os.system(f'wsclean  -predict -padding 1.8 -j 64 -name {imgname} -channels-out 32 {ms} >> wsclean.log')
         for i in range(10):
             print(f'Cycle {i}: imaging...')
-            lib_runcode.run_wsclean.run(f'-name IMG/{target}-selfcal-c{i}  -update-model-required -pol I \
+            lib_runcode.run_wsclean.run(f'-name IMG/{tname}-selfcal-c{i}  -update-model-required -pol I \
                 -reorder -parallel-reordering 5 -parallel-gridding 64 -parallel-deconvolution 1024 \
                 -size 2500 2500 -scale {pixelscale}arcsec -weight briggs -0.2  -minuv-l 80.0 \
                 -niter 1000000 -mgain 0.6 \

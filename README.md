@@ -1,10 +1,10 @@
 # MeerKAT Pipeline (MePi)
 
-A container file with all required softwares and packages can be found at docker://tpasini/pol_meerkat:latest
+A container file with all required softwares and packages can be found at docker://tpasini/mepi:latest
 
 To run the singularity one can use (for instance):
 
-`singularity build ~/MeerKATpol.simg docker://tpasini/pol_meerkat:latest`
+`singularity build ~/MeerKATpol.simg docker://tpasini/mepi:latest`
 
 `singularity shell --pid --writable-tmpfs --cleanenv -B /homes/fdg,/local/work/fdg,/iranet/groups/ulu/fdg/,/iranet/groups/lofar/containers/ ~/MeerKATpol.simg`
 
@@ -36,8 +36,14 @@ with mepi.conf as the one in this repository.
 - **Models** of 3C286 and 3C138 (`lib_polcal.py`): EVPA from Perley et al. 2026 (arXiv:2603.09001), fractional polarisation from the same paper, Stokes I from Perley & Butler 2017; valid in UHF, L and S. The previous 3C286 model (33° at L, constant at UHF) biased the angles by 4–9° at L and up to 30° at UHF.
 - **Ionospheric rotation.** With linear feeds `Xf` cannot absorb a Q↔U rotation: an ionospheric RM of the polcal scan missing from its model flips `Xf` by 180° where model and data U differ in sign. `polcal_iono_rm` (rad/m²) adds it to the model; with `'fit'`, `Xf` is solved, the RM is measured on the calibrated polcal (`lib_polcal.measure_rotation`) and `Xf` is solved again with it in the model.
 - **X-Y phase ambiguity** (`lib_sol.xyamb`): `Xf` is made continuous in frequency (doubled phase unwrapped), and the global 180° branch is the one found by the solver where the model U is far from zero. Channels more than 20° off their neighbours (RFI) are replaced by interpolation, not flagged, so that `applycal` does not flag the target data there.
+- **Check** (`lib_mepi.check_polcal_image`): after `pol_cal`, the IQUV channel images of the polcal are compared with its model (rotated by the RM used for `Xf`); deviations beyond 3° in angle, 5% in fraction or Stokes I, or 0.1% in V/I are logged as warnings (`Plots/PolCal-check.txt`).
 
 # RM
+
+## Ionospheric RM
+
+* Polarisation calibrator: see `polcal_iono_rm` above.
+* Targets: `iono_rm_target = True` corrects the averaged target MS in `splittgt` with DP3, using the RM from [spinifex](https://spinifex.readthedocs.io) (in `<path_sols>/<target>_ionosphere_rm.h5`; `iono_dir` caches the ionospheric maps). Check the spinifex values against the RM fitted on the polcal before relying on them.
 
 ## Wsclean
 
