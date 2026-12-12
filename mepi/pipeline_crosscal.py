@@ -264,9 +264,11 @@ def run():
                     if pc in PolCal_list or pc in BandPassCal_list:
                         continue   # keep its full-Stokes setjy model (a Stokes-I wsclean model would erase the polarisation)
                     lib_runcode.run_wsclean.run(f'-name {cfg['path_imgs']}/{pc}-selfcal -reorder -parallel-deconvolution 1024 -parallel-gridding 64 \
-                        -update-model-required -weight briggs -0.2 -size 8000 8000 \
+                        -no-update-model-required -weight briggs -0.2 -size 8000 8000 \
                         -scale {pixelscale}arcsec -channels-out 12 -pol I -data-column CORRECTED_DATA -niter 1000000 -mgain 0.8 -join-channels \
                         -fit-spectral-pol 3 -deconvolution-channels 3 -auto-mask 5 -auto-threshold 3 -field {pc_id} {ms_cal_file}')
+                    # separate predict without reordering: with -reorder, WSClean 3.8 writes MODEL_DATA = 0 in all the other fields
+                    lib_runcode.run_wsclean.run(f'-name {cfg['path_imgs']}/{pc}-selfcal -predict -no-reorder -channels-out 12 -field {pc_id} {ms_cal_file}')
 
             if cc == 1:
                 # flagging on residuals
