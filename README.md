@@ -37,7 +37,7 @@ Check the spinifex values against the 3C286 angles (`pol_check`) before relying 
 
 ## Final products
 
-The `finalproducts` step (after `facetselfcal`) applies the last facetselfcal solutions and makes, per target, in `<path_imgs>/<target>_final/`: `full` (I+QU, robust 0), `taper20` (I+QU, robust 0, 20" taper) and `hires` (I, robust -1). For `full` and `taper20` it also runs the RM synthesis chain below (crop box, noise estimate and 6 sigma blanking included). If facetselfcal ran with `facetselfcal_dde = True` (direction-dependent, for fields with several bright sources; can be set per target), the images use the facets and solutions of its last cycle instead. Settings: `finalproducts_*` in `mepi.conf`.
+The `finalproducts` step (after `facetselfcal`) applies the last facetselfcal solutions and makes, per target, in `<path_imgs>/<target>_final/`: `full` (I+QU, robust 0), `taper20` (I+QU, robust 0, 20" taper) and `hires` (I, robust -1). For `full` and `taper20` it also runs the RM synthesis chain below (crop box and noise estimate included; peak-fit maps blanked where `snrPIfit` < 5, the S/N above which RM-Tools corrects the polarization bias). If facetselfcal ran with `facetselfcal_dde = True` (direction-dependent, for fields with several bright sources; can be set per target), the images use the facets and solutions of its last cycle instead. Settings: `finalproducts_*` in `mepi.conf`.
 
 ## Wsclean
 
@@ -56,6 +56,7 @@ Note:
 * Use -fit-rm
 * Use -squared-channel-join
 * Do not use -multiscale (it cannot work with square channel join)
+* Alternative (WSClean >= 3.8, used in `finalproducts`): `-join-polarizations -join-channels -rm-deconvolution -multiscale`, which deconvolves in Faraday-depth space; no `-fit-rm`, `-squared-channel-joining` or other spectral fitting with it
 
 ## Preprocess
 create cubes, freq and noise files and flag bad chans and flag channes with an outlier major axis beam (check the histograms):
